@@ -335,9 +335,9 @@ class TestEligibilityValidationAndErrors:
         app_hdr = _auth_header(actors["approver"], actors["org_a"], "APPROVER")
         sub_hdr = _auth_header(actors["submitter"], actors["org_a"], "SUBMITTER")
 
-        # Cannot submit unfinished UPLOADED or FAILED documents
-        uploaded_doc = _seed_document(db_session, actors["org_a"], actors["submitter"], DocumentStatus.UPLOADED)
-        res = client.post(f"/api/documents/{uploaded_doc.id}/submit", json={}, headers=sub_hdr)
+        # Cannot submit FAILED documents
+        failed_doc = _seed_document(db_session, actors["org_a"], actors["submitter"], DocumentStatus.FAILED)
+        res = client.post(f"/api/documents/{failed_doc.id}/submit", json={}, headers=sub_hdr)
         assert res.status_code == 409
         assert res.json()["error"]["code"] == "INVALID_STATE_TRANSITION"
 
@@ -491,6 +491,9 @@ class TestValidationSeparationAndAtomicity:
             assert wf["validation_summary"]["latest_policy_run_status"] == "FAIL"
 
             # Explicit human decision still works regardless of advisory AI status
+            assert client.post(
+                f"/api/documents/{doc.id}/submit-for-approval", json={"auto_route": True}, headers=rev1_hdr
+            ).status_code == 200
             reject_res = client.post(
                 f"/api/documents/{doc.id}/reject",
                 json={"comment": "Policy run failed manual inspection."},

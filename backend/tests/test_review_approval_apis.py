@@ -478,12 +478,12 @@ class TestFinalDecisionsAndAuditEvents:
         assert req_changes.json()["audit_event"]["event_type"] == "CHANGES_REQUESTED"
         assert req_changes.json()["audit_event"]["decision"] == "CHANGES_REQUESTED"
 
-        # Separate IN_REVIEW document rejected by approver with reason -> creates DOCUMENT_REJECTED audit event
+        # Separate PENDING_APPROVAL document rejected by approver with reason -> creates DOCUMENT_REJECTED audit event
         doc_reject = _create_doc(
             db_session,
             actors["org_a"],
             actors["submitter"],
-            status=DocumentStatus.IN_REVIEW,
+            status=DocumentStatus.PENDING_APPROVAL,
             assigned_reviewer_id=actors["rev_1"],
         )
         rej_res = client.post(

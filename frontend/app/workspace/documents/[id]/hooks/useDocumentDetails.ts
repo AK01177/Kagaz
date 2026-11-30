@@ -115,6 +115,7 @@ export function useDocumentDetails(documentId: string, isDemo: boolean) {
               category: metadata.category || reviewData.document.classification || "Archival Document",
               confidence: metadata.confidence ?? reviewData.document.classification_confidence ?? null,
               organization_id: reviewData.document.organization_id,
+              last_decision_comment: reviewData.document.last_decision_comment,
               ocr_text_length: metadata.ocr_text_length ?? reviewData.ocr_text?.length ?? 0,
             });
           }

@@ -9,6 +9,7 @@ export interface DocumentRecord {
   confidence?: number | null;
   submitter_id?: string;
   organization_id?: string;
+  last_decision_comment?: string | null;
   is_manually_corrected?: boolean;
   last_corrected_at?: string;
   ocr_text_length?: number;

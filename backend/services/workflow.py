@@ -64,7 +64,9 @@ class WorkflowError(Exception):
         self.details = details or {}
 
 
+# UPLOADED is included so a document whose AI processing failed can still be reviewed by a person.
 COMPLETED_PRE_REVIEW_STATUSES = {
+    DocumentStatus.UPLOADED,
     DocumentStatus.CLASSIFIED,
     DocumentStatus.EXTRACTED,
     DocumentStatus.VALIDATED,
@@ -85,7 +87,6 @@ SUBMIT_FOR_APPROVAL_ALLOWED_FROM = {
     DocumentStatus.IN_REVIEW,
 }
 DECISION_ALLOWED_FROM = {
-    DocumentStatus.IN_REVIEW,
     DocumentStatus.PENDING_APPROVAL,
 }
 
@@ -97,16 +98,9 @@ SUBMIT_FOR_APPROVAL_CALLER_ROLES = {"REVIEWER", "ORG_ADMIN", "SYSTEM_ADMIN"}
 APPROVER_CALLER_ROLES = {"APPROVER", "ORG_ADMIN", "SYSTEM_ADMIN"}
 ADMIN_OVERRIDE_ROLES = {"ORG_ADMIN", "SYSTEM_ADMIN"}
 
-ELIGIBLE_REVIEWER_ROLES = {
-    MembershipRole.REVIEWER,
-    MembershipRole.ORG_ADMIN,
-    MembershipRole.SYSTEM_ADMIN,
-}
-ELIGIBLE_APPROVER_ROLES = {
-    MembershipRole.APPROVER,
-    MembershipRole.ORG_ADMIN,
-    MembershipRole.SYSTEM_ADMIN,
-}
+# Admins cannot open documents, so work must never be assigned to them.
+ELIGIBLE_REVIEWER_ROLES = {MembershipRole.REVIEWER}
+ELIGIBLE_APPROVER_ROLES = {MembershipRole.APPROVER}
 
 
 REVIEW_QUEUE_CALLER_ROLES = {"REVIEWER", "APPROVER", "ORG_ADMIN", "SYSTEM_ADMIN"}
@@ -128,7 +122,6 @@ REVIEWER_QUEUE_STATUSES = {
     DocumentStatus.CHANGES_REQUESTED,
 }
 APPROVER_QUEUE_STATUSES = {
-    DocumentStatus.IN_REVIEW,
     DocumentStatus.PENDING_APPROVAL,
 }
 
@@ -204,6 +197,11 @@ def _get_scoped_document(db: Session, document_id: str, organization_id: str) ->
             "Document was not found in your organization.",
         )
     return document
+
+
+def _enforce_submitter_ownership(document: Document, actor_id: str, actor_role: str) -> None:
+    if actor_role == "SUBMITTER" and document.uploaded_by != actor_id:
+        raise WorkflowError(403, "WORKFLOW_FORBIDDEN", "Submitters may only submit documents they uploaded.")
 
 
 def _validate_invalid_transition(
@@ -540,6 +538,7 @@ def submit_document(
     """Submit a completed document for review, optionally assigning/routing a reviewer."""
     actor_id, actor_role = _require_role(actor, SUBMIT_CALLER_ROLES, "submit documents for review")
     document = _get_scoped_document(db, document_id, str(actor["organization_id"]))
+    _enforce_submitter_ownership(document, actor_id, actor_role)
     _validate_invalid_transition(document, COMPLETED_PRE_REVIEW_STATUSES, "submit")
 
     resolved_reviewer = _resolve_eligible_member(
@@ -640,6 +639,13 @@ def request_changes(
     document = _get_scoped_document(db, document_id, str(actor["organization_id"]))
     _validate_invalid_transition(document, REQUEST_CHANGES_ALLOWED_FROM, "request changes on")
 
+    if document.status == DocumentStatus.IN_REVIEW and actor_role == "APPROVER":
+        raise WorkflowError(
+            403,
+            "WORKFLOW_FORBIDDEN",
+            "Approvers can request changes only after the reviewer submits the document for approval.",
+        )
+
     if (
         document.status == DocumentStatus.PENDING_APPROVAL
         and actor_role not in REQUEST_CHANGES_APPROVAL_ROLES
@@ -707,6 +713,7 @@ def resubmit_document(
     """Resubmit a CHANGES_REQUESTED document while preserving full transition history."""
     actor_id, actor_role = _require_role(actor, SUBMIT_CALLER_ROLES, "resubmit documents")
     document = _get_scoped_document(db, document_id, str(actor["organization_id"]))
+    _enforce_submitter_ownership(document, actor_id, actor_role)
     _validate_invalid_transition(document, RESUBMIT_ALLOWED_FROM, "resubmit")
 
     previous_reviewer = document.assigned_reviewer_id

@@ -8,7 +8,7 @@
 from app.models.document import DocumentStatus
 
 _REVIEW_QUEUE_UNASSIGNED = {DocumentStatus.SUBMITTED}
-_APPROVAL_QUEUE_UNASSIGNED = {DocumentStatus.IN_REVIEW, DocumentStatus.PENDING_APPROVAL}
+_APPROVAL_QUEUE_UNASSIGNED = {DocumentStatus.PENDING_APPROVAL}
 
 
 def can_view_document(document, actor_id: str, role: str) -> bool:

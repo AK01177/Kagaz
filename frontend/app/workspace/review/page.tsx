@@ -125,15 +125,15 @@ function ReviewContent() {
       const rawItems = data.items || [];
 
       const mapped: QueueItem[] = rawItems.map((item: {
-        id: string;
+        document_id: string;
         filename: string;
         status: string;
         classification?: string;
-        uploaded_at: string;
-        confidence?: number;
+        upload_timestamp: string;
+        classification_confidence?: number;
         uploaded_by?: string;
       }) => {
-        const confNum = item.confidence != null ? Math.round(item.confidence * 100) : null;
+        const confNum = item.classification_confidence != null ? Math.round(item.classification_confidence * 100) : null;
         const classification = (item.classification || "").toLowerCase();
 
         let icon: IconName = "file";
@@ -148,14 +148,14 @@ function ReviewContent() {
         }
 
         return {
-          id: item.id,
+          id: item.document_id,
           name: item.filename,
-          time: new Date(item.uploaded_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+          time: new Date(item.upload_timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
           score: confNum !== null ? `${confNum}%` : "Pending",
           state: item.status === "NEEDS_REVIEW" ? "Needs Human Review" : item.status,
           icon,
           fields: [
-            { field: "Document ID", val: item.id, conf: "—" },
+            { field: "Document ID", val: item.document_id, conf: "—" },
             { field: "File name", val: item.filename, conf: "—" },
             { field: "Classification", val: item.classification || "Unclassified document", conf: confNum !== null ? `${confNum}%` : "—" },
             { field: "Workflow state", val: item.status, conf: "—" },
