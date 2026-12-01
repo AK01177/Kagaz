@@ -48,8 +48,12 @@ function OrgPicker() {
       <div className="library-card" style={{ padding: "36px", boxShadow: "var(--shadow-lg)" }}>
         <div style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "8px" }}>
           <span className="eyebrow" style={{ color: "var(--brand)" }}>STEP 2 OF 2</span>
-          <span style={{ color: "var(--line2)" }}>·</span>
-          <span style={{ font: "600 10px 'JetBrains Mono', monospace", color: "var(--muted)" }}>IDENTITY VERIFIED</span>
+          {user.is_verified && (
+            <>
+              <span style={{ color: "var(--line2)" }}>·</span>
+              <span style={{ font: "600 10px 'JetBrains Mono', monospace", color: "var(--muted)" }}>IDENTITY VERIFIED</span>
+            </>
+          )}
         </div>
         <h1 style={{ margin: "6px 0 6px", font: "600 28px 'Newsreader', Georgia, serif", color: "var(--ink)" }}>Choose your workspace</h1>
         <p style={{ margin: "0 0 24px", color: "var(--secondary)", fontSize: "13px", lineHeight: 1.5 }}>

@@ -13,6 +13,10 @@ export interface AuthUser {
   role: string;
   organization_id: string;
   active: boolean;
+  username?: string;
+  avatar_url?: string;
+  created_at?: string;
+  is_verified?: boolean;
 }
 export interface OrganizationMembership { organization_id: string; organization_name?: string; role: string }
 export interface AuthContextType {
@@ -55,7 +59,8 @@ function unchanged<T>(previous: T, next: T): T {
 export function clearStoredSession() {
   for (const key of ["kagaz_token", ACTIVE_ORG_KEY, "kagaz_user_email", "kagaz_user_role", "kagaz_user_name", ORG_CONFIRMED_KEY]) {
     try { localStorage.removeItem(key); sessionStorage.removeItem(key); } catch { /* restricted storage */ }
-  }
+  }
+
   try {
     for (const key of Object.keys(sessionStorage)) {
       if (key.startsWith("kagaz_doc_")) sessionStorage.removeItem(key);
@@ -132,10 +137,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         };
       }
       const profile = await profileRes.json();
+      const metadata = session.user.user_metadata || {};
       const nextUser: AuthUser = {
         user_id: profile.user_id, email: profile.email || session.user.email || "",
-        name: profile.name || profile.email || "Kagaz User", role: profile.role,
+        name: profile.name || metadata.full_name || metadata.name || profile.email || "Kagaz User", role: profile.role,
         organization_id: profile.organization_id, active: profile.active ?? true,
+        username: profile.username || metadata.username || metadata.preferred_username || undefined,
+        avatar_url: profile.avatar_url || metadata.avatar_url || metadata.picture || undefined,
+        created_at: profile.created_at || session.user.created_at || undefined,
+        is_verified: Boolean(
+          profile.email_verified ??
+          session.user.email_confirmed_at ??
+          session.user.confirmed_at ??
+          metadata.email_verified
+        ),
       };
       const membershipData = membershipsRes.ok ? await membershipsRes.json() : null;
       const nextMemberships: OrganizationMembership[] = membershipData?.memberships?.length
@@ -239,7 +254,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const response = await fetch(`/api/auth/me`, { headers: { Authorization: `Bearer ${token}`, "X-Organization-Id": organizationId } });
     if (!response.ok) return { success: false, error: "Unable to switch organization. Confirm your membership with an administrator." };
     const profile = await response.json();
-    setUser({ user_id: profile.user_id, email: profile.email || "", name: profile.name || profile.email || "Kagaz User", role: profile.role, organization_id: profile.organization_id, active: profile.active ?? true });
+    setUser((prev) => ({
+      user_id: profile.user_id,
+      email: profile.email || prev?.email || "",
+      name: profile.name || prev?.name || profile.email || "Kagaz User",
+      role: profile.role,
+      organization_id: profile.organization_id,
+      active: profile.active ?? true,
+      username: profile.username || prev?.username,
+      avatar_url: profile.avatar_url || prev?.avatar_url,
+      created_at: profile.created_at || prev?.created_at,
+      is_verified: profile.email_verified ?? prev?.is_verified,
+    }));
     setActiveOrgId(profile.organization_id);
     if (loadedRef.current) loadedRef.current.orgId = profile.organization_id;
     try { localStorage.setItem(ACTIVE_ORG_KEY, profile.organization_id); } catch { /* restricted storage */ }

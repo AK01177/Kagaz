@@ -270,7 +270,7 @@ export function Badge({
 export function Sidebar() {
   const pathname = usePathname();
   const router = useRouter();
-  const { user, memberships, activeOrgId, switchOrganization, logout, isAuthenticated, fetchWithAuth } =
+  const { user, memberships, activeOrgId, switchOrganization, isAuthenticated, fetchWithAuth } =
     useAuth();
 
   const [badgeCount, setBadgeCount] = useState<number | null>(null);
@@ -347,7 +347,7 @@ export function Sidebar() {
   return (
     <aside className={`sidebar ${isCollapsed ? "collapsed" : ""}`}>
       <div className="brand-row">
-        <Link href={homeForRole(userRole)} className="brand" title="Kagaz Intelligence Platform">
+        <Link href={isAuthenticated ? homeForRole(user?.role) : "/"} className="brand" title="Kagaz Intelligence Platform">
           {isCollapsed ? "K" : "Kagaz"}
           <span className="brand-dot" />
         </Link>
@@ -433,10 +433,16 @@ export function Sidebar() {
           </Link>
         ))}
         {!isAuthenticated && (
-          <Link href="/login" title="Sign In">
-            <Icon name="book" size={16} />
-            {!isCollapsed && "Sign In"}
-          </Link>
+          <>
+            <Link href="/login" className={pathname === "/login" ? "active" : ""} title="Sign In">
+              <Icon name="contact" size={16} />
+              {!isCollapsed && <span className="nav-label">Sign In</span>}
+            </Link>
+            <Link href="/help" className={pathname === "/help" ? "active" : ""} title="Help">
+              <Icon name="book" size={16} />
+              {!isCollapsed && <span className="nav-label">Help</span>}
+            </Link>
+          </>
         )}
       </nav>
 
@@ -478,35 +484,24 @@ export function Sidebar() {
             </div>
           )}
 
-          {isAuthenticated ? (
-            <button
-              type="button"
-              onClick={() => {
-                logout();
-                router.push("/login");
-              }}
-              title="Sign out of workspace"
-              aria-label="Log out"
+          {isAuthenticated && (
+            <Link
+              href="/settings"
+              title="Settings"
+              aria-label="Settings"
               style={{
-                background: "rgba(255, 255, 255, 0.06)",
+                background: pathname === "/settings" ? "rgba(99, 102, 241, 0.2)" : "rgba(255, 255, 255, 0.06)",
                 border: "none",
                 cursor: "pointer",
-                color: "#94A3B8",
+                color: pathname === "/settings" ? "#FFFFFF" : "#94A3B8",
                 padding: "6px",
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "center",
                 borderRadius: "6px",
                 transition: "all 0.15s ease",
+                textDecoration: "none",
               }}
-            >
-              <Icon name="history" size={14} />
-            </button>
-          ) : (
-            <Link
-              href="/login"
-              style={{ color: "inherit", textDecoration: "none" }}
-              title="Sign In"
             >
               <Icon name="settings" size={14} />
             </Link>
