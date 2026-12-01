@@ -13,6 +13,15 @@ const MAX_FILE_SIZE = 10 * 1024 * 1024;
 
 type UploadState = "idle" | "ready" | "uploading" | "success" | "error";
 
+// The categories the classifier assigns.
+const CATEGORY_FILTERS = [
+  { value: "ALL", label: "ALL" },
+  { value: "financial", label: "FINANCIAL" },
+  { value: "hr_documents", label: "HR" },
+  { value: "academics", label: "ACADEMIC" },
+  { value: "general_confidential", label: "GENERAL" },
+];
+
 interface FileItem {
   name: string;
   id: string;
@@ -45,7 +54,7 @@ function validateFile(file: File): string | null {
 
 function DocumentsContent() {
   const router = useRouter();
-  const { fetchWithAuth, user, activeOrgId, memberships, isAuthenticated, joinOrganization, switchOrganization } = useAuth();
+  const { fetchWithAuth, user, activeOrgId, isAuthenticated } = useAuth();
   const inputRef = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<File | null>(null);
   const [state, setState] = useState<UploadState>("idle");
@@ -55,109 +64,49 @@ function DocumentsContent() {
   const [selectedGenre, setSelectedGenre] = useState("ALL");
   const [files, setFiles] = useState<FileItem[]>([]);
   const [loading, setLoading] = useState(false);
-  const [organizations, setOrganizations] = useState<{ organization_id: string; name: string }[]>([]);
-  const [orgLoading, setOrgLoading] = useState(false);
+  const [loadError, setLoadError] = useState("");
 
   const currentOrg = activeOrgId || user?.organization_id || "Enterprise Workspace";
-
-  useEffect(() => {
-    let mounted = true;
-    fetch("/api/auth/organizations")
-      .then(async (response) => {
-        if (!response.ok) throw new Error("Could not load organizations.");
-        return response.json();
-      })
-      .then((data) => { if (mounted) setOrganizations(Array.isArray(data.organizations) ? data.organizations : []); })
-      .catch(() => { if (mounted) setError("Organization list is unavailable. Refresh the page and try again."); });
-    return () => { mounted = false; };
-  }, []);
-
-  async function selectUploadOrganization(organizationId: string) {
-    if (!organizationId || organizationId === activeOrgId) return;
-    setOrgLoading(true);
-    setError("");
-    try {
-      const isMember = memberships.some((membership) => membership.organization_id === organizationId);
-      const result = isMember
-        ? await switchOrganization(organizationId)
-        : await joinOrganization(organizationId);
-      if (!result.success) setError(result.error || "Could not select this organization.");
-    } catch (selectionError) {
-      setError(selectionError instanceof Error ? selectionError.message : "Could not select this organization.");
-    } finally {
-      setOrgLoading(false);
-    }
-  }
 
   const loadDocuments = useCallback(async () => {
     if (!isAuthenticated) return;
     setLoading(true);
+    setLoadError("");
     try {
       const res = await fetchWithAuth(`/api/documents`);
-      if (res.ok) {
-        const raw = await res.json().catch(() => []);
-        const docsList = Array.isArray(raw) ? raw : raw?.documents || [];
-        if (docsList.length > 0) {
-          const items: FileItem[] = docsList.map(
-            (d: {
-              id?: string;
-              document_id?: string;
-              filename?: string;
-              name?: string;
-              created_at?: string;
-              category?: string;
-              document_type?: string;
-              confidence?: number;
-              status?: string;
-            }) => ({
-              name: d.filename || d.name || "document.pdf",
-              id: d.id || d.document_id || "doc_unknown",
-              date: d.created_at ? formatDate(d.created_at) : "Recent",
-              genre: d.category || d.document_type || "Unclassified document",
-              confidence: d.confidence != null
-                ? `${(d.confidence > 1 ? d.confidence : d.confidence * 100).toFixed(1)}%`
-                : "—",
-              status: d.status || "UPLOADED",
-            })
-          );
-          setFiles(items);
-          return;
-        }
-        setFiles([]);
-        return;
-      }
-    } catch {
-      // Fallback to local session storage
+      const raw = await res.json().catch(() => null);
+      if (!res.ok || !raw) throw new Error(apiError(raw, `The server answered HTTP ${res.status}.`));
+      const docsList = Array.isArray(raw) ? raw : raw.documents || [];
+      const items: FileItem[] = docsList.map(
+        (d: {
+          id?: string;
+          document_id?: string;
+          filename?: string;
+          name?: string;
+          created_at?: string;
+          category?: string;
+          document_type?: string;
+          confidence?: number;
+          status?: string;
+        }) => ({
+          name: d.filename || d.name || "document.pdf",
+          id: d.id || d.document_id || "doc_unknown",
+          date: d.created_at ? formatDate(d.created_at) : "Recent",
+          genre: d.category || d.document_type || "Unclassified document",
+          confidence: d.confidence != null
+            ? `${(d.confidence > 1 ? d.confidence : d.confidence * 100).toFixed(1)}%`
+            : "—",
+          status: d.status || "UPLOADED",
+        })
+      );
+      setFiles(items);
+    } catch (err: unknown) {
+      setFiles([]);
+      setLoadError(err instanceof Error ? err.message : "Could not reach the server.");
     } finally {
       setLoading(false);
     }
-
-    try {
-      const cachePrefix = `kagaz_doc_${user?.user_id || ""}_${activeOrgId || user?.organization_id || ""}_`;
-      const keys = Object.keys(sessionStorage).filter((k) => k.startsWith(cachePrefix));
-      if (keys.length > 0) {
-        const loaded: FileItem[] = [];
-        for (const k of keys) {
-          const item = JSON.parse(sessionStorage.getItem(k) || "{}");
-          if (item && item.document_id && item.filename) {
-            loaded.push({
-              name: item.filename,
-              id: item.document_id,
-              date: item.uploaded_at ? formatDate(item.uploaded_at) : "Recently Added",
-              genre: item.category || "Unclassified document",
-              confidence: item.confidence != null ? `${(item.confidence * 100).toFixed(1)}%` : "—",
-              status: item.status || "UPLOADED",
-            });
-          }
-        }
-        if (loaded.length > 0) {
-          setFiles(loaded);
-          return;
-        }
-      }
-    } catch {}
-    setFiles([]);
-  }, [activeOrgId, fetchWithAuth, isAuthenticated, user]);
+  }, [fetchWithAuth, isAuthenticated]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -225,23 +174,6 @@ function DocumentsContent() {
         return;
       }
 
-      const record = {
-        document_id: docId,
-        filename: file.name,
-        file_size: file.size,
-        status: body.status || "UPLOADED",
-        category: body.category || null,
-        confidence: body.confidence ?? null,
-        uploaded_at: body.uploaded_at || new Date().toISOString(),
-        organization_id: activeOrgId || user?.organization_id,
-        submitter_id: user?.user_id,
-      };
-
-      try {
-        const cacheKey = `kagaz_doc_${user?.user_id || ""}_${activeOrgId || user?.organization_id || ""}_${docId}`;
-        sessionStorage.setItem(cacheKey, JSON.stringify(record));
-      } catch {}
-
       setState("success");
       await loadDocuments();
 
@@ -260,9 +192,7 @@ function DocumentsContent() {
       f.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
       f.id.toLowerCase().includes(searchQuery.toLowerCase()) ||
       f.genre.toLowerCase().includes(searchQuery.toLowerCase());
-    const matchesGenre =
-      selectedGenre === "ALL" ||
-      f.genre.toLowerCase().includes(selectedGenre.toLowerCase());
+    const matchesGenre = selectedGenre === "ALL" || f.genre === selectedGenre;
     return matchesSearch && matchesGenre;
   });
 
@@ -303,22 +233,6 @@ function DocumentsContent() {
           onDragLeave={() => setIsDragging(false)}
           onDrop={onDrop}
         >
-          <label htmlFor="upload-organization" style={{ display: "block", width: "min(100%, 420px)", textAlign: "left", marginBottom: "12px", fontSize: "12px", fontWeight: 600, color: "var(--ink)" }}>
-            Organization for this document
-            <select
-              id="upload-organization"
-              value={activeOrgId || user?.organization_id || ""}
-              onChange={(event) => void selectUploadOrganization(event.target.value)}
-              disabled={orgLoading || organizations.length === 0}
-              style={{ display: "block", width: "100%", height: "38px", marginTop: "6px", padding: "0 10px", border: "1px solid var(--line2)", borderRadius: "5px", background: "white", fontSize: "12px" }}
-            >
-              {organizations.length === 0 && <option value="">{orgLoading ? "Loading organizations…" : "No organizations available"}</option>}
-              {organizations.map((organization) => <option key={organization.organization_id} value={organization.organization_id}>{organization.name}</option>)}
-            </select>
-          </label>
-          <p style={{ margin: "0 0 14px", fontSize: "10px", color: "var(--muted)" }}>
-            The selected organization&apos;s active policies will be used by policy validation and the document assistant.
-          </p>
           <input
             type="file"
             ref={inputRef}
@@ -376,7 +290,7 @@ function DocumentsContent() {
             </div>
             <div style={{ display: "flex", gap: "12px", alignItems: "center", flexWrap: "wrap" }}>
               <div style={{ display: "flex", gap: "6px" }}>
-                {["ALL", "INVOICE", "CONTRACT", "RECORD"].map((cat) => (
+                {CATEGORY_FILTERS.map(({ value: cat, label }) => (
                   <button
                     key={cat}
                     type="button"
@@ -393,7 +307,7 @@ function DocumentsContent() {
                       transition: "all 0.15s ease",
                     }}
                   >
-                    {cat}
+                    {label}
                   </button>
                 ))}
               </div>
@@ -448,7 +362,19 @@ function DocumentsContent() {
               </Link>
             ))}
 
-            {filteredFiles.length === 0 && (
+            {loadError && (
+              <div role="alert" style={{ padding: "48px", textAlign: "center" }}>
+                <p style={{ margin: "0 0 6px", fontSize: "14px", fontWeight: 600, color: "var(--error)" }}>
+                  Your documents could not be loaded.
+                </p>
+                <small style={{ display: "block", marginBottom: "12px", fontSize: "12px", color: "var(--secondary)" }}>{loadError}</small>
+                <Button icon="refresh" onClick={loadDocuments} disabled={loading}>
+                  Try again
+                </Button>
+              </div>
+            )}
+
+            {!loadError && filteredFiles.length === 0 && (
               <div style={{ padding: "48px", textAlign: "center", color: "var(--muted)" }}>
                 <p style={{ margin: "0 0 6px", fontSize: "14px", fontWeight: 600, color: "var(--ink)" }}>No documents match your query.</p>
                 <small style={{ fontSize: "12px", color: "var(--secondary)" }}>Deposit a new file above to start extraction and classification.</small>
