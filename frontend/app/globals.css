@@ -1228,7 +1228,8 @@ footer code {
   border-bottom: 1px solid var(--line);
   background: #FFFFFF;
   display: grid;
-  grid-template-columns: 2.2fr 1.1fr 1.25fr 1.2fr .6fr;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1.35fr) minmax(0, 1.15fr) minmax(0, 1fr) minmax(0, 1.15fr);
+  gap: 16px;
   align-items: center;
   min-height: 64px;
   padding: 0 24px;
@@ -1237,6 +1238,17 @@ footer code {
   color: inherit;
   cursor: pointer;
   transition: all 0.15s ease;
+}
+
+.lib-row > * {
+  min-width: 0;
+}
+
+.lib-row code {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  display: block;
 }
 
 .lib-row:not(.lib-head):hover {
@@ -1251,18 +1263,23 @@ footer code {
   color: var(--muted);
   text-transform: uppercase;
   cursor: default;
+  white-space: nowrap;
 }
 
 .doc-name {
   display: flex;
   align-items: center;
   gap: 12px;
+  min-width: 0;
 }
 
 .doc-name b {
   font-weight: 500;
   font-size: 13px;
   color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .doc-icon {
@@ -4711,8 +4728,6 @@ html {
   padding: 56px 0 80px;
   background: radial-gradient(circle at 80% 10%, rgba(79, 70, 229, 0.05), transparent 55%), var(--bg);
   min-height: calc(100vh - 180px);
-  display: flex;
-  align-items: center;
 }
 
 .pub-help-hero {
