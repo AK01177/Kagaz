@@ -62,6 +62,10 @@ class PolicyResponse(PolicyBase):
 
     id: str
     organization_id: str
+    # File-ingested policies store chunks instead of Policy.content and may omit domain.
+    domain: Optional[str] = None
+    content: Optional[str] = None
+    description: Optional[str] = None
     current_version: str
     is_active: bool
     created_by: Optional[str] = None
