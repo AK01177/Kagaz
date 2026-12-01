@@ -443,6 +443,7 @@ async def correct_classification(
                 doc.classification = normalized_category
                 doc.classification_confidence = 1.0
                 _reset_status_before_review(doc, extraction is not None)
+                metadata["status"] = doc.status.value  # a document in review stays in review
                 record_audit_event(
                     db,
                     document_id=doc.id,
@@ -633,6 +634,8 @@ async def run_extraction(
                 logger.debug("Non-fatal audit failure record skipped for %s: %s", document_id, audit_err)
         raise HTTPException(status_code=422, detail=f"Structured extraction failed: {exc}")
 
+    current_status = "EXTRACTED"
+
     # DB-03: Persist extraction to DB
     if db is not None:
         try:
@@ -658,6 +661,8 @@ async def run_extraction(
                 from services.audit import record_extraction_audit
 
                 prev_status = doc.status.value
+                _reset_status_before_review(doc, True)
+                current_status = doc.status.value
                 record_extraction_audit(
                     db,
                     document_id=doc.id,
@@ -677,7 +682,7 @@ async def run_extraction(
 
     metadata["extracted_fields"] = extracted_fields
     metadata["extracted_confidence"] = extracted_confidence
-    metadata["status"] = "EXTRACTED"
+    metadata["status"] = current_status
     metadata["ocr_text_length"] = len(text)
 
     try:
@@ -690,7 +695,7 @@ async def run_extraction(
         "document_type": document_category,
         "fields": extracted_fields,
         "confidence": extracted_confidence,
-        "status": "EXTRACTED",
+        "status": current_status,
         "ocr_text_length": len(text),
     }
 
@@ -749,6 +754,7 @@ async def reclassify_document(
                     doc.classification = result.category.value
                     doc.classification_confidence = result.confidence
                     _reset_status_before_review(doc, extraction is not None)
+                    metadata["status"] = doc.status.value
                     record_audit_event(
                         db,
                         document_id=doc.id,

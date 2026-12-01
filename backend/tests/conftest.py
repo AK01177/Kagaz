@@ -20,6 +20,12 @@ def no_real_embedding_calls(monkeypatch):
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
 
 
+@pytest.fixture(autouse=True)
+def no_real_redis(monkeypatch):
+    """Tests must not use a Redis server from the local .env. Cache tests supply a fake one."""
+    monkeypatch.delenv("REDIS_URL", raising=False)
+
+
 @pytest.fixture
 def stateless_identity():
     """Resolve the caller from the claims of a self-signed test token, with no database.

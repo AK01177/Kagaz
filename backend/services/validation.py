@@ -112,7 +112,7 @@ def validate_document(
             "reference": f"{policy.name} ({policy.current_version})",
         })
 
-        limit = _extract_policy_threshold(policy.content)
+        limit = _extract_policy_threshold(policy.content or "")  # uploaded policy files have no text here
         total = fields.get("total_amount")
         if limit is not None and total is not None:
             try:

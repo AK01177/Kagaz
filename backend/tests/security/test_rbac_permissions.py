@@ -360,12 +360,6 @@ def test_all_api_routes_declare_authentication_dependencies():
     """Verify that every route mounted under /api/ (except /api/health) enforces authentication."""
     public_routes = {
         ("GET", "/api/health"),
-        ("GET", "/api/health/ready"),
-        # Organization names are displayed by the pre-membership organization selector.
-        ("GET", "/api/auth/organizations"),
-        # These endpoints validate a confirmed Supabase bearer token in the handler.
-        ("POST", "/api/auth/organizations"),
-        ("POST", "/api/auth/memberships/join"),
     }
 
     def _collect_dependencies(dependant) -> list:

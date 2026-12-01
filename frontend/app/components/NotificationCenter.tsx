@@ -149,7 +149,7 @@ export function NotificationCenter({
 
   const markAllAsRead = async () => {
     try {
-      const res = await fetchWithAuth(`/api/notifications/mark-read`, {
+      const res = await fetchWithAuth(`/api/notifications/read-all`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({}),

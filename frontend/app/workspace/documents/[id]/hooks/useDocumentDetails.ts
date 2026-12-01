@@ -24,6 +24,7 @@ export function useDocumentDetails(documentId: string, isDemo: boolean) {
   const [extraction, setExtraction] = useState<ExtractionResult | null>(null);
   const [showOverride, setShowOverride] = useState(false);
   const [rerunning, setRerunning] = useState(false);
+  const [rerunError, setRerunError] = useState<string | null>(null);
   const [filePreview, setFilePreview] = useState<{ documentId: string; url: string } | null>(null);
   const [filePreviewFailure, setFilePreviewFailure] = useState<{ documentId: string; message: string } | null>(null);
 
@@ -90,14 +91,6 @@ export function useDocumentDetails(documentId: string, isDemo: boolean) {
   useEffect(() => {
     let ignore = false;
     async function loadData() {
-      try {
-        const cacheKey = `kagaz_doc_${user?.user_id || ""}_${activeOrgId || user?.organization_id || ""}_${documentId}`;
-        const cached = sessionStorage.getItem(cacheKey);
-        if (cached && !ignore) {
-          setDocument(JSON.parse(cached));
-        }
-      } catch {}
-
       try {
         const reviewRes = await fetchWithAuth(`/api/documents/${documentId}/review`);
         if (reviewRes.ok && !ignore) {
@@ -178,7 +171,7 @@ export function useDocumentDetails(documentId: string, isDemo: boolean) {
 
     const timer = setTimeout(() => { loadData(); }, 0);
     return () => { ignore = true; clearTimeout(timer); };
-  }, [activeOrgId, documentId, fetchWithAuth, user?.organization_id, user?.user_id]);
+  }, [documentId, fetchWithAuth]);
 
   async function runValidation() {
     setValidating(true);
@@ -189,7 +182,7 @@ export function useDocumentDetails(documentId: string, isDemo: boolean) {
         setValidationRun(await res.json());
       } else {
         const err = await res.json().catch(() => null);
-        setValidationError(err?.detail?.message || (typeof err?.detail === "string" ? err.detail : "Failed to run policy validation."));
+        setValidationError(apiError(err, "Failed to run policy validation."));
       }
     } catch {
       setValidationError("Network error while triggering policy validation.");
@@ -200,14 +193,20 @@ export function useDocumentDetails(documentId: string, isDemo: boolean) {
 
   async function rerunExtraction() {
     setRerunning(true);
+    setRerunError(null);
     try {
       const res = await fetchWithAuth(`/api/documents/${documentId}/extract`, { method: "POST" });
       if (res.ok) {
         const data = await res.json();
         setExtraction(data);
         setDocument((curr) => curr ? { ...curr, status: data.status || curr.status, ocr_text_length: data.ocr_text_length ?? curr.ocr_text_length } : curr);
+      } else {
+        const err = await res.json().catch(() => null);
+        setRerunError(apiError(err, `Extraction failed (HTTP ${res.status}).`));
       }
-    } catch {}
+    } catch {
+      setRerunError("Could not reach the server. Try again.");
+    }
     setRerunning(false);
   }
 
@@ -263,7 +262,7 @@ export function useDocumentDetails(documentId: string, isDemo: boolean) {
         ]);
       } else {
         const err = await res.json().catch(() => null);
-        const errMsg = err?.detail?.message || (typeof err?.detail === "string" ? err.detail : "Unable to retrieve assistant answer.");
+        const errMsg = apiError(err, "Unable to retrieve assistant answer.");
         setMessages((prev) => [
           ...prev,
           {
@@ -324,6 +323,7 @@ export function useDocumentDetails(documentId: string, isDemo: boolean) {
     showOverride,
     setShowOverride,
     rerunning,
+    rerunError,
     filePreviewUrl,
     filePreviewError,
     validationRun,

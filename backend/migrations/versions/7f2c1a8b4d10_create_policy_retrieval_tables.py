@@ -97,7 +97,6 @@ def upgrade() -> None:
             unique=True,
             postgresql_where=sa.text("status = 'ACTIVE'"),
         )
-
     op.create_table(
         "policy_chunks",
         sa.Column("id", sa.String(36), primary_key=True),
@@ -134,11 +133,6 @@ def upgrade() -> None:
         "policy_chunks",
         ["policy_version_id", "chunk_index"],
     )
-    if bind.dialect.name == "postgresql":
-        op.execute(
-            "CREATE INDEX ix_policy_chunks_embedding "
-            "ON policy_chunks USING hnsw (embedding vector_cosine_ops)"
-        )
 
 
 def downgrade() -> None:

@@ -40,6 +40,7 @@ except ImportError:
     from backend.app.models.organization import Organization
     from backend.app.models.user import User
 
+from services.identity_cache import cache_identity, get_cached_identity, identity_key
 from services.token_cache import cache_user, get_cached_user
 
 bearer = HTTPBearer(auto_error=False)
@@ -170,6 +171,10 @@ def get_current_user(
             )
 
     if db is not None:
+        cache_key = identity_key(supabase_user_id, requested_org)
+        cached = get_cached_identity(cache_key)
+        if cached is not None:
+            return cached
         db_user = db.query(User).filter(User.provider == "supabase", User.provider_subject == supabase_user_id).first()
         if db_user is None:
             # Link an existing Kagaz profile by the email returned by Supabase Auth.
@@ -207,7 +212,7 @@ def get_current_user(
         resolved_role = (
             membership.role.value if hasattr(membership.role, "value") else str(membership.role)
         )
-        return {
+        identity = {
             "sub": db_user.id,
             "supabase_user_id": supabase_user_id,
             "email": email,
@@ -218,6 +223,8 @@ def get_current_user(
             "active": True,
             "memberships": _list_active_memberships(db, user_id=db_user.id),
         }
+        cache_identity(cache_key, identity)
+        return identity
 
     raise HTTPException(status_code=503, detail={
         "code": "AUTH_DATABASE_UNAVAILABLE", "message": "Kagaz organization membership storage is unavailable."
@@ -305,81 +312,6 @@ def list_authenticated_memberships(
 
 class CreateOrganizationRequest(BaseModel):
     name: str = Field(min_length=2, max_length=120)
-
-
-class JoinOrganizationRequest(BaseModel):
-    organization_id: str = Field(min_length=1, max_length=36)
-
-
-@router.get("/organizations")
-def list_available_organizations(db: Annotated[Optional[Session], Depends(get_auth_db)] = None) -> dict:
-    """List active workspaces by name for the sign-in and document intake selectors."""
-    if db is None:
-        raise HTTPException(status_code=503, detail={
-            "code": "AUTH_DATABASE_UNAVAILABLE", "message": "Organization storage is unavailable."
-        })
-    rows = db.query(Organization).filter(Organization.is_active.is_(True)).order_by(func.lower(Organization.name), Organization.id).all()
-    return {"organizations": [{"organization_id": row.id, "name": row.name} for row in rows]}
-
-
-@router.post("/memberships/join", status_code=200)
-def join_organization_as_submitter(
-    payload: JoinOrganizationRequest,
-    credentials: Annotated[Optional[HTTPAuthorizationCredentials], Depends(bearer)],
-    db: Annotated[Optional[Session], Depends(get_auth_db)] = None,
-) -> dict:
-    """Join an existing active organization with the least-privilege SUBMITTER role."""
-    if credentials is None or credentials.scheme.lower() != "bearer" or not credentials.credentials.strip():
-        raise _unauthenticated()
-    auth_user = _supabase_user_from_token(credentials.credentials.strip())
-    if not auth_user.get("email_confirmed_at"):
-        raise HTTPException(status_code=403, detail={
-            "code": "EMAIL_NOT_CONFIRMED", "message": "Confirm your email address before joining an organization."
-        })
-    if db is None:
-        raise HTTPException(status_code=503, detail={
-            "code": "AUTH_DATABASE_UNAVAILABLE", "message": "Organization storage is unavailable."
-        })
-
-    organization = db.query(Organization).filter(
-        Organization.id == payload.organization_id.strip(), Organization.is_active.is_(True)
-    ).first()
-    if organization is None:
-        raise HTTPException(status_code=404, detail={"code": "ORGANIZATION_NOT_FOUND", "message": "Choose an active organization."})
-
-    email, subject = str(auth_user["email"]).strip().lower(), str(auth_user["id"])
-    user = db.query(User).filter(func.lower(User.email) == email).first()
-    if user is not None and user.provider == "supabase" and user.provider_subject not in (None, subject):
-        raise HTTPException(status_code=409, detail={
-            "code": "IDENTITY_ALREADY_LINKED", "message": "This Kagaz profile is linked to another identity provider account."
-        })
-    if user is not None and not user.is_active:
-        raise HTTPException(status_code=403, detail={"code": "ACCOUNT_INACTIVE", "message": "An active account is required."})
-    if user is None:
-        user = User(
-            email=email,
-            full_name=(auth_user.get("user_metadata") or {}).get("full_name"),
-            is_active=True,
-        )
-        db.add(user)
-        db.flush()
-    user.provider, user.provider_subject = "supabase", subject
-
-    membership = db.query(Membership).filter(
-        Membership.organization_id == organization.id, Membership.user_id == user.id
-    ).first()
-    if membership is None:
-        membership = Membership(
-            organization_id=organization.id, user_id=user.id,
-            role=MembershipRole.SUBMITTER, is_active=True,
-        )
-        db.add(membership)
-    elif not membership.is_active:
-        raise HTTPException(status_code=403, detail={
-            "code": "MEMBERSHIP_INACTIVE", "message": "Your membership in this organization is inactive. Contact an administrator."
-        })
-    db.commit()
-    return {"organization_id": organization.id, "organization_name": organization.name, "role": membership.role.value}
 
 
 @router.post("/organizations", status_code=201)

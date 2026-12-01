@@ -350,6 +350,7 @@ function ReviewContent() {
     e.preventDefault();
     if (!activeDoc || !newComment.trim()) return;
     setSubmittingAction(true);
+    setActionError(null);
     try {
       const res = await fetchWithAuth(`/api/documents/${activeDoc.id}/comments`, {
         method: "POST",
@@ -360,9 +361,12 @@ function ReviewContent() {
         setSavedNotice("Review comment recorded to audit ledger.");
         setShowCommentModal(false);
         setNewComment("");
+      } else {
+        const err = await res.json().catch(() => null);
+        setActionError(apiError(err, "Failed to record the comment."));
       }
     } catch {
-      // Ignored
+      setActionError("Could not reach the server. Try again.");
     } finally {
       setSubmittingAction(false);
     }
@@ -722,6 +726,9 @@ function ReviewContent() {
                   }}
                 />
               </div>
+              {actionError && (
+                <p role="alert" style={{ color: "var(--error)", fontSize: "12px", fontWeight: 600 }}>{actionError}</p>
+              )}
               <div style={{ display: "flex", gap: "8px", justifyContent: "flex-end", marginTop: "12px" }}>
                 <Button variant="secondary" onClick={() => setShowChangesModal(false)}>
                   Cancel
@@ -772,6 +779,9 @@ function ReviewContent() {
                   }}
                 />
               </div>
+              {actionError && (
+                <p role="alert" style={{ color: "var(--error)", fontSize: "12px", fontWeight: 600 }}>{actionError}</p>
+              )}
               <div style={{ display: "flex", gap: "8px", justifyContent: "flex-end", marginTop: "12px" }}>
                 <Button variant="secondary" onClick={() => setShowCommentModal(false)}>
                   Cancel

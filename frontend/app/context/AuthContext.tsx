@@ -34,7 +34,6 @@ export interface AuthContextType {
   register: (name: string, email: string, password: string) => Promise<{ success: boolean; error?: string; confirmationRequired?: boolean; needsWorkspace?: boolean }>;
   /** Self-service sign-up: create my own organization and become its admin. */
   createOrganization: (name: string) => Promise<{ success: boolean; error?: string }>;
-  joinOrganization: (organizationId: string) => Promise<{ success: boolean; error?: string }>;
   logout: (options?: { reason?: string }) => void;
   switchOrganization: (organizationId: string) => Promise<{ success: boolean; error?: string }>;
   selectOrganization: (organizationId: string) => Promise<{ success: boolean; error?: string }>;
@@ -223,24 +222,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return identity.success ? { success: true } : { success: false, error: identity.error };
   }, [loadIdentity]);
 
-  const joinOrganization = useCallback(async (organizationId: string) => {
-    try {
-      if (!supabase) return { success: false, error: "Supabase is not configured." };
-      const { data: { session } } = await supabase.auth.getSession();
-      if (!session) return { success: false, error: "Your session ended. Sign in again." };
-      const response = await fetch(`/api/auth/memberships/join`, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${session.access_token}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ organization_id: organizationId }),
-      });
-      const body = await response.json().catch(() => null);
-      if (!response.ok) return { success: false, error: apiError(body, `Could not join the organization (HTTP ${response.status}).`) };
-      const identity = await loadIdentity(session, organizationId);
-      return identity.success ? { success: true } : { success: false, error: identity.error };
-    } catch (error) {
-      return { success: false, error: error instanceof Error ? error.message : "Could not connect to the Kagaz backend." };
-    }
-  }, [loadIdentity]);
 
   const logout = useCallback((options?: { reason?: string }) => {
     if (supabase) void supabase.auth.signOut();
@@ -293,7 +274,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const value: AuthContextType = {
     user, token, activeOrgId, memberships, isAuthenticated: !!token && !!user,
-    isLoading, orgConfirmed, sessionExpired, login, register, createOrganization, joinOrganization, logout, switchOrganization, selectOrganization, fetchWithAuth,
+    isLoading, orgConfirmed, sessionExpired, login, register, createOrganization, logout, switchOrganization, selectOrganization, fetchWithAuth,
     clearSessionExpiredNotice: () => setSessionExpired(false),
   };
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
