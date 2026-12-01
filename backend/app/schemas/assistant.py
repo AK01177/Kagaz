@@ -53,3 +53,26 @@ class AssistantQueryResponse(BaseModel):
     is_grounded: bool = True
     limitation: Optional[str] = None
     confidence: Optional[float] = None
+
+
+class ApplicablePolicyBrief(BaseModel):
+    """Summary metadata for an organization policy that applies to a document."""
+    id: str
+    name: str
+    version: Optional[str] = None
+    domain: Optional[str] = None
+
+
+class DocumentInsightsResponse(BaseModel):
+    """AI structured document summary, proactive policy context, and tailored questions."""
+    model_config = ConfigDict(from_attributes=True)
+
+    document_id: str
+    document_type: str
+    overview: str
+    key_points: List[str] = Field(default_factory=list)
+    has_applicable_policies: bool = False
+    applicable_policies: List[ApplicablePolicyBrief] = Field(default_factory=list)
+    policy_status_note: str
+    suggested_questions: List[str] = Field(default_factory=list)
+    generated_by: str = "structured_fallback"
