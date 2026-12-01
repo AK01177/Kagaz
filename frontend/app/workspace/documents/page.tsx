@@ -54,7 +54,7 @@ function validateFile(file: File): string | null {
 
 function DocumentsContent() {
   const router = useRouter();
-  const { fetchWithAuth, user, activeOrgId, memberships, isAuthenticated, joinOrganization, switchOrganization } = useAuth();
+  const { fetchWithAuth, user, activeOrgId, isAuthenticated } = useAuth();
   const inputRef = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<File | null>(null);
   const [state, setState] = useState<UploadState>("idle");
@@ -65,39 +65,8 @@ function DocumentsContent() {
   const [files, setFiles] = useState<FileItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState("");
-  const [organizations, setOrganizations] = useState<{ organization_id: string; name: string }[]>([]);
-  const [orgLoading, setOrgLoading] = useState(false);
 
   const currentOrg = activeOrgId || user?.organization_id || "Enterprise Workspace";
-
-  useEffect(() => {
-    let mounted = true;
-    fetch("/api/auth/organizations")
-      .then(async (response) => {
-        if (!response.ok) throw new Error("Could not load organizations.");
-        return response.json();
-      })
-      .then((data) => { if (mounted) setOrganizations(Array.isArray(data.organizations) ? data.organizations : []); })
-      .catch(() => { if (mounted) setError("Organization list is unavailable. Refresh the page and try again."); });
-    return () => { mounted = false; };
-  }, []);
-
-  async function selectUploadOrganization(organizationId: string) {
-    if (!organizationId || organizationId === activeOrgId) return;
-    setOrgLoading(true);
-    setError("");
-    try {
-      const isMember = memberships.some((membership) => membership.organization_id === organizationId);
-      const result = isMember
-        ? await switchOrganization(organizationId)
-        : await joinOrganization(organizationId);
-      if (!result.success) setError(result.error || "Could not select this organization.");
-    } catch (selectionError) {
-      setError(selectionError instanceof Error ? selectionError.message : "Could not select this organization.");
-    } finally {
-      setOrgLoading(false);
-    }
-  }
 
   const loadDocuments = useCallback(async () => {
     if (!isAuthenticated) return;
@@ -264,22 +233,6 @@ function DocumentsContent() {
           onDragLeave={() => setIsDragging(false)}
           onDrop={onDrop}
         >
-          <label htmlFor="upload-organization" style={{ display: "block", width: "min(100%, 420px)", textAlign: "left", marginBottom: "12px", fontSize: "12px", fontWeight: 600, color: "var(--ink)" }}>
-            Organization for this document
-            <select
-              id="upload-organization"
-              value={activeOrgId || user?.organization_id || ""}
-              onChange={(event) => void selectUploadOrganization(event.target.value)}
-              disabled={orgLoading || organizations.length === 0}
-              style={{ display: "block", width: "100%", height: "38px", marginTop: "6px", padding: "0 10px", border: "1px solid var(--line2)", borderRadius: "5px", background: "white", fontSize: "12px" }}
-            >
-              {organizations.length === 0 && <option value="">{orgLoading ? "Loading organizations…" : "No organizations available"}</option>}
-              {organizations.map((organization) => <option key={organization.organization_id} value={organization.organization_id}>{organization.name}</option>)}
-            </select>
-          </label>
-          <p style={{ margin: "0 0 14px", fontSize: "10px", color: "var(--muted)" }}>
-            The selected organization&apos;s active policies will be used by policy validation and the document assistant.
-          </p>
           <input
             type="file"
             ref={inputRef}
