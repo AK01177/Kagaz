@@ -23,6 +23,7 @@ from app.models.user import User
 from app.models.validation import ValidationResult
 from app.models.workflow import AuditEvent, DocumentTransition, ReviewComment, WorkflowAction
 from services.document_access import can_view_document
+from services.policy_visibility import visible_policy_run
 from services.audit import build_audit_event, sanitize_audit_text
 from app.schemas.workflow import (
     AuditEventResponse,
@@ -299,6 +300,25 @@ def _enforce_assignee_ownership(
         )
 
 
+def _enforce_reassignment_rule(
+    db: Session, organization_id: str, current_id: Optional[str], actor_id: str, target_id: str
+) -> None:
+    """Reviewers may hand over their own document, or take one that nobody is working on."""
+    if current_id == actor_id:
+        return
+    if current_id is not None:
+        try:
+            _resolve_eligible_member(
+                db, organization_id, current_id, ELIGIBLE_REVIEWER_ROLES, MembershipRole.REVIEWER
+            )
+        except WorkflowError:
+            pass  # the assigned reviewer is no longer active, so the document may be taken over
+        else:
+            raise WorkflowError(403, "WORKFLOW_FORBIDDEN", "Document is currently assigned to another reviewer.")
+    if target_id != actor_id:
+        raise WorkflowError(403, "WORKFLOW_FORBIDDEN", "You can only assign this document to yourself.")
+
+
 def _sync_sidecar_metadata(document: Document, storage: Optional[DocumentStorage] = None) -> None:
     """Mirror workflow status and assignees to local JSON metadata sidecar after DB commit."""
     try:
@@ -494,6 +514,9 @@ def get_document_workflow(
     if not actor.get("active", False) or not org_id:
         raise WorkflowError(403, "WORKFLOW_FORBIDDEN", "An active organization account is required.")
     document = _get_scoped_document(db, document_id, org_id)
+    _enforce_document_read_permission(
+        document, str(actor.get("sub") or "").strip(), str(actor.get("role") or "").strip().upper()
+    )
     return _build_workflow_response(db, document)
 
 
@@ -602,6 +625,8 @@ def assign_reviewer(
         auto_route=auto_route,
     )
     previous_reviewer = document.assigned_reviewer_id
+    if actor_role == "REVIEWER":
+        _enforce_reassignment_rule(db, document.organization_id, previous_reviewer, actor_id, resolved_reviewer)
     action = (
         WorkflowAction.REASSIGN_REVIEWER
         if previous_reviewer is not None
@@ -1029,6 +1054,20 @@ def get_approval_queue(
     return ReviewQueueResponse(items=items, total=len(items))
 
 
+def _review_policy_run(db: Session, run: PolicyValidationRun, role: str) -> ReviewPolicyValidationRunResponse:
+    visible = visible_policy_run(db, run, role)
+    return ReviewPolicyValidationRunResponse(
+        id=run.id,
+        status=run.status,
+        summary=visible["summary"],
+        retrieval_outcome=run.retrieval_outcome,
+        policy_versions=visible["policy_versions"],
+        requested_by=run.requested_by,
+        created_at=run.created_at,
+        findings=[ReviewPolicyFindingResponse(**finding) for finding in visible["findings"]],
+    )
+
+
 def get_document_review_detail(
     db: Session,
     document_id: str,
@@ -1101,22 +1140,7 @@ def get_document_review_detail(
         extractions=[ReviewExtractionItemResponse.model_validate(row) for row in extraction_rows],
         ocr_text=_load_ocr_text(document.id, storage, object_session(document)),
         validation=ReviewValidationEvidenceResponse.model_validate(validation_row) if validation_row else None,
-        policy_validation_runs=[
-            ReviewPolicyValidationRunResponse(
-                id=run.id,
-                status=run.status,
-                summary=run.summary,
-                retrieval_outcome=run.retrieval_outcome,
-                policy_versions=list(run.policy_versions or []),
-                requested_by=run.requested_by,
-                created_at=run.created_at,
-                findings=[
-                    ReviewPolicyFindingResponse.model_validate(finding)
-                    for finding in run.findings
-                ],
-            )
-            for run in policy_runs
-        ],
+        policy_validation_runs=[_review_policy_run(db, run, actor_role) for run in policy_runs],
         comments=[ReviewCommentResponse.model_validate(row) for row in comment_rows],
         history=[DocumentTransitionResponse.model_validate(row) for row in transition_rows],
         audit_events=[AuditEventResponse.model_validate(row) for row in audit_rows],
@@ -1133,6 +1157,7 @@ def add_review_comment(
     """Persist a standalone review comment together with an audit event atomically."""
     actor_id, actor_role = _require_role(actor, REVIEW_COMMENT_CALLER_ROLES, "submit review comments")
     document = _get_scoped_document(db, document_id, str(actor["organization_id"]))
+    _enforce_document_read_permission(document, actor_id, actor_role)
     _validate_invalid_transition(document, REVIEW_COMMENT_ALLOWED_STATUSES, "comment on")
     _enforce_assignee_ownership(actor_id, actor_role, document.assigned_reviewer_id, "REVIEWER", "reviewer")
     _enforce_assignee_ownership(actor_id, actor_role, document.assigned_approver_id, "APPROVER", "approver")

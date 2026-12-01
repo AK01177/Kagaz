@@ -72,7 +72,7 @@ Set-Location backend
 
 The database needs the `vector` extension before `alembic upgrade head` (Supabase: Database → Extensions → enable `vector`).
 
-This checkout was verified at `http://127.0.0.1:8001`. Open `http://127.0.0.1:8001/api/health` for the health check and `http://127.0.0.1:8001/docs` for interactive API documentation. The standard backend port is 8000; use `--port 8000` if it is available.
+This checkout was verified at `http://127.0.0.1:8001`. Open `http://127.0.0.1:8001/api/health` for the health check and, with `ENABLE_API_DOCS=true` in `backend/.env`, `http://127.0.0.1:8001/docs` for interactive API documentation. The standard backend port is 8000; use `--port 8000` if it is available.
 
 The backend validates Supabase access tokens and resolves Kagaz organization memberships from its relational database. Set these values in `backend/.env` for persistent local use. `OPENROUTER_API_KEY` is only needed when calling the classification service; it is not required to start the API.
 

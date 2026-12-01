@@ -17,6 +17,7 @@ from app.models.document import Document, DocumentStatus
 from app.models.extraction import Extraction
 from app.models.membership import Membership, MembershipRole
 from app.models.organization import Organization
+from app.models.policy import Policy
 from app.models.policy_validation import PolicyValidationFinding, PolicyValidationRun
 from app.models.user import User
 from app.models.validation import ValidationResult
@@ -297,6 +298,10 @@ class TestReviewEvidenceAndComments:
                 evidence=[{"source": "expense-policy.pdf", "reference": "Section 4"}],
             )
         )
+        db_session.add(Policy(
+            id="pol_1", organization_id=actors["org_a"], name="Expense Policy", domain="financial",
+            content="Invoices above $500 require secondary approval.", is_active=True,
+        ))
         run = PolicyValidationRun(
             document_id=doc.id,
             organization_id=actors["org_a"],
