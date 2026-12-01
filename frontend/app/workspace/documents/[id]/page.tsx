@@ -45,6 +45,8 @@ function DocumentDetailsContent(props: {
     questionInput,
     setQuestionInput,
     queryingAssistant,
+    insights,
+    loadingInsights,
     runValidation,
     rerunExtraction,
     refreshAuditTrail,
@@ -210,7 +212,10 @@ function DocumentDetailsContent(props: {
           filePreviewUrl={filePreviewUrl}
           filePreviewError={filePreviewError}
           validationRun={validationRun}
+          insights={insights}
+          loadingInsights={loadingInsights}
           onNavigateToValidation={() => setActiveTab("validation")}
+          onNavigateToAssistant={() => setActiveTab("assistant")}
         />
       )}
 
@@ -236,6 +241,8 @@ function DocumentDetailsContent(props: {
           messages={messages}
           questionInput={questionInput}
           queryingAssistant={queryingAssistant}
+          insights={insights}
+          loadingInsights={loadingInsights}
           onQuestionInputChange={setQuestionInput}
           onAskAssistant={handleAskAssistant}
         />

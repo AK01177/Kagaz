@@ -307,3 +307,59 @@ def test_rate_limiting(client: TestClient, db_session: Session, monkeypatch: pyt
     r3 = client.post(f"/api/documents/{data['doc_a'].id}/assistant/query", json={"question": "Question 3"}, headers=headers)
     assert r3.status_code == 429
     assert r3.json()["error"]["code"] == "ASSISTANT_RATE_LIMIT_EXCEEDED"
+
+
+def test_document_insights_with_and_without_policies(client: TestClient, db_session: Session):
+    data = _seed_test_data(db_session)
+    headers_a = _auth_header(data["sub_a1"].id, "SUBMITTER", data["org_a"].id)
+
+    # 1. Without any policy in org_a: still returns structured summary + suggested questions
+    resp_no_pol = client.get(f"/api/documents/{data['doc_a'].id}/assistant/insights", headers=headers_a)
+    assert resp_no_pol.status_code == 200
+    body_no_pol = resp_no_pol.json()
+    assert body_no_pol["document_id"] == data["doc_a"].id
+    assert body_no_pol["overview"]
+    assert len(body_no_pol["key_points"]) >= 1
+    assert body_no_pol["has_applicable_policies"] is False
+    assert body_no_pol["applicable_policies"] == []
+    assert "no active organization policies" in body_no_pol["policy_status_note"].lower()
+    assert len(body_no_pol["suggested_questions"]) >= 3
+
+    # 2. Add an active policy in org_a and verify proactive policy detection + tailored questions
+    pol = Policy(
+        id="pol_proc_1",
+        organization_id=data["org_a"].id,
+        name="Procurement Policy",
+        domain="Finance",
+        classification=PolicyClassification.INTERNAL,
+        is_active=True,
+    )
+    ver = PolicyVersion(
+        id="pol_ver_1",
+        policy_id=pol.id,
+        version="1.0.0",
+        status=PolicyVersionStatus.ACTIVE,
+    )
+    chunk = PolicyChunk(
+        id="pol_chunk_1",
+        policy_version_id=ver.id,
+        chunk_index=0,
+        section="Spending Limits",
+        content="All invoices over $5,000 require secondary approval.",
+        embedding=[0.0, 0.0, 0.0],
+    )
+    db_session.add_all([pol, ver, chunk])
+    db_session.commit()
+
+    resp = client.get(f"/api/documents/{data['doc_a'].id}/assistant/insights", headers=headers_a)
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["overview"]
+    assert body["has_applicable_policies"] is True
+    assert any(p["name"] == "Procurement Policy" for p in body["applicable_policies"])
+    assert len(body["suggested_questions"]) >= 3
+
+    # 3. Cross-org isolation: org_b cannot read org_a insights
+    headers_b = _auth_header(data["sub_b"].id, "SUBMITTER", data["org_b"].id)
+    cross = client.get(f"/api/documents/{data['doc_a'].id}/assistant/insights", headers=headers_b)
+    assert cross.status_code == 404

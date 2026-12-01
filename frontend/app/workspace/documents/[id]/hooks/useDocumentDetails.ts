@@ -12,6 +12,7 @@ import {
   PolicyValidationSource,
   AuditEvent,
   AssistantMessage,
+  DocumentInsights,
 } from "../types";
 
 
@@ -50,6 +51,8 @@ export function useDocumentDetails(documentId: string, isDemo: boolean) {
   ]);
   const [questionInput, setQuestionInput] = useState("");
   const [queryingAssistant, setQueryingAssistant] = useState(false);
+  const [insights, setInsights] = useState<DocumentInsights | null>(null);
+  const [loadingInsights, setLoadingInsights] = useState(false);
 
   const filePreviewUrl = filePreview?.documentId === documentId ? filePreview.url : null;
   const filePreviewError = filePreviewFailure?.documentId === documentId ? filePreviewFailure.message : null;
@@ -164,14 +167,57 @@ export function useDocumentDetails(documentId: string, isDemo: boolean) {
           if (auditData.events) setAuditEvents(auditData.events);
         }
       } catch {}
-      finally {
-        if (!ignore) setLoadingDoc(false);
+
+      if (!isDemo) {
+        if (!ignore) setLoadingInsights(true);
+        try {
+          const insightsRes = await fetchWithAuth(`/api/documents/${documentId}/assistant/insights`);
+          if (insightsRes.ok && !ignore) {
+            setInsights(await insightsRes.json());
+          }
+        } catch {}
+        finally {
+          if (!ignore) setLoadingInsights(false);
+        }
+      } else if (!ignore) {
+        setInsights({
+          document_id: documentId,
+          document_type: "Commercial Invoice",
+          overview:
+            "This document is a commercial invoice (INV-2024-9821) from Ad4tech Material LLC dated 2024-09-24 for a total amount of $1,564.00.",
+          key_points: [
+            "Invoice Number: INV-2024-9821 (96% confidence)",
+            "Supplier Name: Ad4tech Material LLC (91% confidence)",
+            "Total Amount: $1,564.00 (98% confidence)",
+          ],
+          has_applicable_policies: true,
+          applicable_policies: [
+            { id: "demo_pol_1", name: "Procurement & Expense Policy", version: "1.0.0", domain: "Finance" },
+          ],
+          policy_status_note:
+            "Checked against Procurement & Expense Policy (v1.0.0). Ask the assistant below to interpret specific rules or thresholds.",
+          suggested_questions: [
+            "Does this $1,564.00 invoice comply with the Procurement & Expense Policy?",
+            "What vendor and payment details were extracted from this invoice?",
+            "Are any required fields missing or flagged for human review?",
+          ],
+          generated_by: "structured_fallback",
+        });
       }
+      if (!ignore) setLoadingDoc(false);
     }
 
     const timer = setTimeout(() => { loadData(); }, 0);
     return () => { ignore = true; clearTimeout(timer); };
-  }, [documentId, fetchWithAuth]);
+  }, [documentId, fetchWithAuth, isDemo]);
+
+  async function refreshInsights() {
+    if (isDemo) return;
+    try {
+      const res = await fetchWithAuth(`/api/documents/${documentId}/assistant/insights`);
+      if (res.ok) setInsights(await res.json());
+    } catch {}
+  }
 
   async function runValidation() {
     setValidating(true);
@@ -180,6 +226,7 @@ export function useDocumentDetails(documentId: string, isDemo: boolean) {
       const res = await fetchWithAuth(`/api/documents/${documentId}/validate-policy`, { method: "POST" });
       if (res.ok) {
         setValidationRun(await res.json());
+        void refreshInsights();
       } else {
         const err = await res.json().catch(() => null);
         setValidationError(apiError(err, "Failed to run policy validation."));
@@ -200,6 +247,7 @@ export function useDocumentDetails(documentId: string, isDemo: boolean) {
         const data = await res.json();
         setExtraction(data);
         setDocument((curr) => curr ? { ...curr, status: data.status || curr.status, ocr_text_length: data.ocr_text_length ?? curr.ocr_text_length } : curr);
+        void refreshInsights();
       } else {
         const err = await res.json().catch(() => null);
         setRerunError(apiError(err, `Extraction failed (HTTP ${res.status}).`));
@@ -335,6 +383,8 @@ export function useDocumentDetails(documentId: string, isDemo: boolean) {
     questionInput,
     setQuestionInput,
     queryingAssistant,
+    insights,
+    loadingInsights,
     runValidation,
     rerunExtraction,
     refreshAuditTrail,
