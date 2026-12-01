@@ -20,6 +20,8 @@ services:
         sync: false
       - key: OPENROUTER_API_KEY
         sync: false
+      - key: APP_URL   # your Vercel URL, sent to OpenRouter as the referrer
+        sync: false
       - key: GEMINI_API_KEY
         sync: false
       - key: S3_DOCUMENT_BUCKET

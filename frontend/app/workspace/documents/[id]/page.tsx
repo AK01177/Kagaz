@@ -33,6 +33,7 @@ function DocumentDetailsContent(props: {
     showOverride,
     setShowOverride,
     rerunning,
+    rerunError,
     filePreviewUrl,
     filePreviewError,
     validationRun,
@@ -120,6 +121,8 @@ function DocumentDetailsContent(props: {
         categoryName={categoryName}
         approved={document.status === "APPROVED"}
         rerunning={rerunning}
+        rerunError={rerunError}
+        canReview={user?.role === "REVIEWER"}
         onRerunExtraction={rerunExtraction}
         onOpenOverride={() => setShowOverride(true)}
       />

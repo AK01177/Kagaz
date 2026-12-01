@@ -10,6 +10,9 @@ interface DocumentHeaderProps {
   categoryName: string;
   approved: boolean;
   rerunning: boolean;
+  rerunError: string | null;
+  /** Only reviewers may re-run extraction or correct the classification. */
+  canReview: boolean;
   onRerunExtraction: () => void;
   onOpenOverride: () => void;
 }
@@ -20,6 +23,8 @@ export function DocumentHeader({
   categoryName,
   approved,
   rerunning,
+  rerunError,
+  canReview,
   onRerunExtraction,
   onOpenOverride,
 }: DocumentHeaderProps) {
@@ -101,19 +106,26 @@ export function DocumentHeader({
             {confidenceNum !== null ? `${confidenceNum}% Confidence` : "Not evaluated"}
           </Badge>
         </div>
-        <div>
-          <Button
-            variant="ghost"
-            icon="refresh"
-            disabled={rerunning}
-            onClick={onRerunExtraction}
-          >
-            {rerunning ? "Re-running..." : "Re-run Extraction"}
-          </Button>
-          <Button variant="primary" icon="pencil" onClick={onOpenOverride}>
-            Correct Classification
-          </Button>
-        </div>
+        {canReview && (
+          <div>
+            <Button
+              variant="ghost"
+              icon="refresh"
+              disabled={rerunning}
+              onClick={onRerunExtraction}
+            >
+              {rerunning ? "Re-running..." : "Re-run Extraction"}
+            </Button>
+            <Button variant="primary" icon="pencil" onClick={onOpenOverride}>
+              Correct Classification
+            </Button>
+          </div>
+        )}
+        {rerunError && (
+          <p role="alert" style={{ width: "100%", color: "var(--error)", fontWeight: 600 }}>
+            {rerunError}
+          </p>
+        )}
       </div>
     </header>
   );

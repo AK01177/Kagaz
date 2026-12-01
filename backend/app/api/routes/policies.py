@@ -84,6 +84,7 @@ def _ingest_uploaded_policy(
     classification: PolicyClassification,
     identity: dict,
     db: Session | None,
+    description: str | None = None,
 ) -> PolicyIngestionResponse:
     if db is None:
         raise HTTPException(503, detail={
@@ -92,6 +93,7 @@ def _ingest_uploaded_policy(
         })
 
     policy_name = policy_name.strip()
+    description = (description or "").strip() or None
     version_name = version_name.strip()
     domain = domain.strip().lower() if domain and domain.strip() else None
     try:
@@ -179,11 +181,13 @@ def _ingest_uploaded_policy(
                 classification=classification,
                 domain=domain,
                 document_type=document_type,
+                description=description,
             )
             db.add(policy)
             db.flush()
         else:
             policy.classification = classification
+            policy.description = description or policy.description
 
         # The tenant and uploader always come from the verified token, not the form data.
         source = Document(
@@ -240,6 +244,7 @@ async def ingest(
     domain: str | None = Form(default=None, max_length=100),
     document_type: str | None = Form(default=None, max_length=100),
     classification: PolicyClassification = Form(default=PolicyClassification.INTERNAL),
+    description: str | None = Form(default=None, max_length=2000),
     identity: dict = Depends(require_policy_admin),
     db: Session | None = Depends(get_db),
 ):
@@ -255,6 +260,7 @@ async def ingest(
             classification,
             identity,
             db,
+            description,
         )
     finally:
         await file.close()

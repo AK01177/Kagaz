@@ -40,6 +40,7 @@ except ImportError:
     from backend.app.models.organization import Organization
     from backend.app.models.user import User
 
+from services.identity_cache import cache_identity, get_cached_identity, identity_key
 from services.token_cache import cache_user, get_cached_user
 
 bearer = HTTPBearer(auto_error=False)
@@ -170,6 +171,10 @@ def get_current_user(
             )
 
     if db is not None:
+        cache_key = identity_key(supabase_user_id, requested_org)
+        cached = get_cached_identity(cache_key)
+        if cached is not None:
+            return cached
         db_user = db.query(User).filter(User.provider == "supabase", User.provider_subject == supabase_user_id).first()
         if db_user is None:
             # Link an existing Kagaz profile by the email returned by Supabase Auth.
@@ -207,7 +212,7 @@ def get_current_user(
         resolved_role = (
             membership.role.value if hasattr(membership.role, "value") else str(membership.role)
         )
-        return {
+        identity = {
             "sub": db_user.id,
             "supabase_user_id": supabase_user_id,
             "email": email,
@@ -218,6 +223,8 @@ def get_current_user(
             "active": True,
             "memberships": _list_active_memberships(db, user_id=db_user.id),
         }
+        cache_identity(cache_key, identity)
+        return identity
 
     raise HTTPException(status_code=503, detail={
         "code": "AUTH_DATABASE_UNAVAILABLE", "message": "Kagaz organization membership storage is unavailable."

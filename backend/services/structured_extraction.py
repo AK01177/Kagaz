@@ -84,7 +84,7 @@ def extract_structured_fields(
                 headers={
                     "Authorization": f"Bearer {resolved_api_key}",
                     "Content-Type": "application/json",
-                    "HTTP-Referer": "http://localhost:3000",
+                    "HTTP-Referer": os.environ.get("APP_URL", "http://localhost:3000"),
                     "X-OpenRouter-Title": "Kagaz",
                 },
                 json={
@@ -112,7 +112,7 @@ def extract_structured_fields(
                     headers={
                         "Authorization": f"Bearer {resolved_api_key}",
                         "Content-Type": "application/json",
-                        "HTTP-Referer": "http://localhost:3000",
+                        "HTTP-Referer": os.environ.get("APP_URL", "http://localhost:3000"),
                         "X-OpenRouter-Title": "Kagaz",
                     },
                     json={
