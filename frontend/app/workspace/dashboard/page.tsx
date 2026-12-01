@@ -16,9 +16,24 @@ interface DashboardDoc {
   status: string;
 }
 
+function formatGenre(raw: string): string {
+  const map: Record<string, string> = {
+    academics: "Academics",
+    financial: "Financial",
+    hr_documents: "HR Documents",
+    general_confidential: "General / Confidential",
+  };
+  const key = raw.trim().toLowerCase();
+  return map[key] || raw.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
 function DashboardContent() {
-  const { user, activeOrgId, fetchWithAuth, isAuthenticated } = useAuth();
-  const currentOrg = activeOrgId || user?.organization_id || "Enterprise Workspace";
+  const { user, activeOrgId, memberships, fetchWithAuth, isAuthenticated } = useAuth();
+  const currentOrgId = activeOrgId || user?.organization_id || "";
+  const currentOrg =
+    memberships.find((m) => m.organization_id === currentOrgId)?.organization_name ||
+    currentOrgId ||
+    "Enterprise Workspace";
 
   const [loading, setLoading] = useState(true);
   const [totalDocsCount, setTotalDocsCount] = useState(0);
@@ -351,20 +366,26 @@ function DashboardContent() {
             ) : (
               recentDocs.map((d) => (
                 <Link className="lib-row" key={d.id} href={`/workspace/documents/${d.id}`}>
-                  <span className="doc-name">
+                  <span className="doc-name" title={d.name}>
                     <span className="doc-icon">
                       <Icon name="file" size={16} />
                     </span>
                     <b>{d.name}</b>
                   </span>
-                  <code>{d.id}</code>
-                  <span style={{ color: "var(--secondary)", fontSize: "12px" }}>{d.date}</span>
-                  <span style={{ fontWeight: 500, color: "var(--ink)" }}>{d.type}</span>
-                  <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                    <Badge tone={d.status === "NEEDS REVIEW" ? "amber" : "green"}>
+                  <code title={d.id}>{d.id}</code>
+                  <span style={{ color: "var(--secondary)", fontSize: "12px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                    {d.date}
+                  </span>
+                  <span style={{ fontWeight: 500, color: "var(--ink)", fontSize: "13px", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                    {formatGenre(d.type)}
+                  </span>
+                  <div style={{ display: "flex", alignItems: "center", gap: "8px", minWidth: 0, flexWrap: "nowrap" }}>
+                    <Badge tone={d.status === "NEEDS REVIEW" || d.status === "IN_REVIEW" ? "amber" : "green"}>
                       {d.conf}
                     </Badge>
-                    <small style={{ color: "var(--muted)", fontSize: "11px", fontWeight: 500 }}>{d.status}</small>
+                    <small style={{ color: "var(--muted)", fontSize: "11px", fontWeight: 500, whiteSpace: "nowrap" }}>
+                      {d.status.replace(/_/g, " ")}
+                    </small>
                   </div>
                 </Link>
               ))

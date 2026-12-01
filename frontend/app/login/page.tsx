@@ -31,6 +31,7 @@ function LoginForm() {
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [fullName, setFullName] = useState("");
   const [isRegistering, setIsRegistering] = useState(false);
+  const [showSwitchAccount, setShowSwitchAccount] = useState(false);
   const [loading, setLoading] = useState(false);
   // Signed in with Supabase, but this email is in no organization yet: offer to create one.
   const [needsOrg, setNeedsOrg] = useState(false);
@@ -285,8 +286,8 @@ function LoginForm() {
               <h2 style={{ margin: "6px 0 2px", font: "22px 'Newsreader', serif" }}>
                 {user.name}
               </h2>
-              <p style={{ margin: 0, color: "var(--muted)", fontSize: "11px" }}>
-                <code>{user.email}</code> · User ID: <code>{user.user_id}</code>
+              <p style={{ margin: 0, color: "var(--muted)", fontSize: "12px" }}>
+                <code>{user.email}</code>
               </p>
             </div>
             <Badge tone={roleColor(user.role)}>{user.role}</Badge>
@@ -295,25 +296,27 @@ function LoginForm() {
           <div
             style={{
               display: "grid",
-              gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))",
+              gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))",
               gap: "12px",
               margin: "20px 0",
-              padding: "14px",
-              background: "var(--side, #f8f7f4)",
-              borderRadius: "6px",
-              fontSize: "11px",
+              padding: "14px 16px",
+              background: "var(--surface-secondary, #F1F5F9)",
+              border: "1px solid var(--line, #E2E8F0)",
+              borderRadius: "8px",
+              fontSize: "12px",
+              color: "var(--ink)",
             }}
           >
             <div>
-              <span style={{ color: "var(--muted)", display: "block" }}>Active Organization</span>
+              <span style={{ color: "var(--muted)", display: "block", fontSize: "11px", marginBottom: "2px" }}>Active Organization</span>
               <b>{activeOrgName}</b>
             </div>
             <div>
-              <span style={{ color: "var(--muted)", display: "block" }}>Membership Role</span>
+              <span style={{ color: "var(--muted)", display: "block", fontSize: "11px", marginBottom: "2px" }}>Membership Role</span>
               <b>{user.role}</b>
             </div>
             <div>
-              <span style={{ color: "var(--muted)", display: "block" }}>Auth Mechanism</span>
+              <span style={{ color: "var(--muted)", display: "block", fontSize: "11px", marginBottom: "2px" }}>Auth Mechanism</span>
               <b>Authenticated session</b>
             </div>
           </div>
@@ -327,9 +330,14 @@ function LoginForm() {
               flexWrap: "wrap",
             }}
           >
-            <Button variant="secondary" onClick={handleLogout}>
-              Sign Out of Workspace
-            </Button>
+            <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+              <Button variant="secondary" onClick={handleLogout}>
+                Sign Out of Workspace
+              </Button>
+              <Button variant="ghost" onClick={() => setShowSwitchAccount((prev) => !prev)}>
+                {showSwitchAccount ? "Hide Sign-In Form" : "Switch Account"}
+              </Button>
+            </div>
             <Link
               href={pickerPath}
               className="btn primary"
@@ -341,6 +349,7 @@ function LoginForm() {
         </div>
       ) : null}
 
+      {(!isAuthenticated || !user || showSwitchAccount) && (
       <div className="library-card" style={{ marginTop: 0, padding: "32px", boxShadow: "var(--shadow-md)", borderRadius: "12px" }}>
         <h1 style={{ margin: "0 0 8px", font: "600 28px/1.2 'Newsreader', Georgia, serif", color: "var(--ink)" }}>
           {isRegistering ? "Create your Kagaz account." : "Welcome back to Kagaz."}
@@ -628,6 +637,7 @@ function LoginForm() {
           {isRegistering ? "Already registered? Sign in" : "New to Kagaz? Create an account"}
         </button>
       </div>
+      )}
     </div>
   );
 }
