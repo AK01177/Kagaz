@@ -154,6 +154,41 @@ def test_user_with_no_memberships_is_rejected_with_403(
     assert resp.json()["error"]["code"] == "MEMBERSHIP_REQUIRED"
 
 
+def test_available_organizations_lists_only_active_organizations(
+    client: TestClient, security_world: SecurityWorld
+) -> None:
+    response = client.get("/api/auth/organizations")
+    assert response.status_code == 200
+    organizations = response.json()["organizations"]
+    assert {item["name"] for item in organizations} == {"Alpha Corp", "Beta LLC"}
+    assert all("organization_id" in item for item in organizations)
+
+
+def test_unaffiliated_user_can_join_as_submitter_without_admin(
+    client: TestClient, security_world: SecurityWorld
+) -> None:
+    token = create_security_token(
+        "new_submitter",
+        email="new.submitter@alpha.test",
+        extra_claims={"user_metadata": {"full_name": "New Submitter"}},
+    )
+    headers = {"Authorization": f"Bearer {token}"}
+
+    joined = client.post(
+        "/api/auth/memberships/join",
+        json={"organization_id": security_world.org_alpha.id},
+        headers=headers,
+    )
+    assert joined.status_code == 200
+    assert joined.json()["role"] == "SUBMITTER"
+    assert joined.json()["organization_id"] == security_world.org_alpha.id
+
+    profile = client.get("/api/auth/me", headers=headers)
+    assert profile.status_code == 200
+    assert profile.json()["role"] == "SUBMITTER"
+    assert profile.json()["organization_id"] == security_world.org_alpha.id
+
+
 def test_user_with_inactive_membership_is_rejected_with_403(
     client: TestClient, security_world: SecurityWorld
 ) -> None:

@@ -19,6 +19,7 @@ function LoginForm() {
     login,
     register,
     createOrganization,
+    joinOrganization,
     logout,
     clearSessionExpiredNotice,
   } = useAuth();
@@ -31,11 +32,12 @@ function LoginForm() {
   // Signed in with Supabase, but this email is in no organization yet: offer to create one.
   const [needsOrg, setNeedsOrg] = useState(false);
   const [orgName, setOrgName] = useState("");
+  const [availableOrganizations, setAvailableOrganizations] = useState<{ organization_id: string; name: string }[]>([]);
+  const [selectedOrganization, setSelectedOrganization] = useState("");
   const redirectParam = searchParams.get("redirect");
   // After signing in, everyone picks an organization first (the picker then opens their home page).
   const pickerPath = redirectParam ? `/org-select?redirect=${encodeURIComponent(redirectParam)}` : "/org-select";
   const wasExpired = searchParams.get("session_expired") === "true" || sessionExpired;
-
   const [notice, setNotice] = useState<{
     type: "success" | "error" | "warning";
     message: string;
@@ -48,6 +50,16 @@ function LoginForm() {
         }
       : null
   );
+
+  useEffect(() => {
+    if (!needsOrg) return;
+    let mounted = true;
+    fetch("/api/auth/organizations")
+      .then((response) => response.ok ? response.json() : Promise.reject(new Error("Could not load organizations.")))
+      .then((body) => { if (mounted) setAvailableOrganizations(Array.isArray(body.organizations) ? body.organizations : []); })
+      .catch(() => { if (mounted) setNotice({ type: "error", message: "Could not load the organization list. Please retry." }); });
+    return () => { mounted = false; };
+  }, [needsOrg]);
 
   useEffect(() => {
     if (sessionExpired) {
@@ -132,6 +144,21 @@ function LoginForm() {
     router.push(pickerPath);
   }
 
+  async function handleJoinOrganization(e: React.FormEvent) {
+    e.preventDefault();
+    if (!selectedOrganization) return;
+    setLoading(true);
+    setNotice(null);
+    const result = await joinOrganization(selectedOrganization);
+    setLoading(false);
+    if (!result.success) {
+      setNotice({ type: "error", message: result.error || "Could not join that organization." });
+      return;
+    }
+    setNeedsOrg(false);
+    router.push(pickerPath);
+  }
+
   const roleColor = (role?: string) => {
     switch (role) {
       case "SYSTEM_ADMIN":
@@ -155,11 +182,22 @@ function LoginForm() {
         )}
         <div className="library-card" style={{ marginTop: 0, padding: "24px" }}>
           <span className="eyebrow">ONE LAST STEP</span>
-          <h2 style={{ margin: "6px 0 8px", font: "22px 'Newsreader', serif" }}>Name your organization</h2>
+          <h2 style={{ margin: "6px 0 8px", font: "22px 'Newsreader', serif" }}>Choose how to get started</h2>
           <p style={{ margin: "0 0 16px", fontSize: "12px", color: "var(--muted)", lineHeight: 1.5 }}>
-            Your email isn&apos;t part of any organization yet. Create yours and you&apos;ll be its administrator: you can then add your team, upload policies and start processing documents.
-            If you are joining an existing company instead, ask its admin to add your email, then sign in again.
+            Join an existing organization as a submitter, or create a new organization and become its administrator.
           </p>
+          <form onSubmit={handleJoinOrganization} style={{ display: "flex", flexDirection: "column", gap: "14px", marginBottom: "20px", padding: "14px", border: "1px solid var(--line2, #e0ddd5)", borderRadius: "6px" }}>
+            <label style={{ fontSize: "11px", fontWeight: 500 }}>
+              Existing organization
+              <select required value={selectedOrganization} onChange={(e) => setSelectedOrganization(e.target.value)} style={{ display: "block", width: "100%", height: "36px", marginTop: "6px", border: "1px solid var(--line2, #e0ddd5)", borderRadius: "5px", padding: "0 10px", fontSize: "12px", background: "white" }}>
+                <option value="">Select an organization</option>
+                {availableOrganizations.map((organization) => <option key={organization.organization_id} value={organization.organization_id}>{organization.name}</option>)}
+              </select>
+            </label>
+            <Button variant="primary" type="submit" disabled={loading || !selectedOrganization}>{loading ? "Joining…" : "Join as submitter"}</Button>
+          </form>
+          <div style={{ borderTop: "1px solid var(--line2, #e0ddd5)", paddingTop: "16px" }}>
+            <span className="eyebrow">OR CREATE A NEW ORGANIZATION</span>
           <form onSubmit={handleCreateOrganization} style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
             <label style={{ fontSize: "11px", fontWeight: 500 }}>
               Organization name
@@ -174,6 +212,7 @@ function LoginForm() {
               <Button variant="primary" type="submit" disabled={loading}>{loading ? "Creating…" : "Create organization"}</Button>
             </div>
           </form>
+          </div>
         </div>
       </div>
     );
