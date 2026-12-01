@@ -16,7 +16,7 @@ from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from api.auth import create_access_token
+from tests.auth_helpers import create_access_token, install_fake_supabase
 from app.db.base import Base
 from app.db.session import get_db
 from app.models.document import Document, DocumentStatus
@@ -64,6 +64,11 @@ def db_session() -> Iterator[Session]:
     finally:
         session.close()
         Base.metadata.drop_all(engine)
+
+
+@pytest.fixture(autouse=True)
+def _fake_supabase(monkeypatch: pytest.MonkeyPatch, db_session: Session) -> None:
+    install_fake_supabase(monkeypatch, db_session)
 
 
 @pytest.fixture()
@@ -173,14 +178,6 @@ class TestFullAuditLifecycleAndChronology:
             app_hdr = _auth_header(actors["approver"], actors["org_a"], "APPROVER")
             aud_hdr = _auth_header(actors["auditor_a"], actors["org_a"], "AUDITOR")
 
-            # Classification correction
-            patch_res = client.patch(
-                f"/api/documents/{doc_id}/classification",
-                json={"category": "financial", "notes": "Confirmed invoice classification"},
-                headers=rev1_hdr,
-            )
-            assert patch_res.status_code == 200
-
             # Rule validation
             validate_document(
                 document_id=doc_id,
@@ -197,8 +194,15 @@ class TestFullAuditLifecycleAndChronology:
             assert client.post(
                 f"/api/documents/{doc_id}/assign",
                 json={"reviewer_id": actors["rev_1"]},
-                headers=app_hdr,
+                headers=rev1_hdr,
             ).status_code == 200
+            # Classification correction (reviewers only work on documents routed to them)
+            patch_res = client.patch(
+                f"/api/documents/{doc_id}/classification",
+                json={"category": "financial", "notes": "Confirmed invoice classification"},
+                headers=rev1_hdr,
+            )
+            assert patch_res.status_code == 200
             assert client.post(
                 f"/api/documents/{doc_id}/comments",
                 json={"comment": "Checking invoice header."},
@@ -234,11 +238,11 @@ class TestFullAuditLifecycleAndChronology:
                 "DOCUMENT_UPLOADED",
                 "DOCUMENT_CLASSIFIED",
                 "EXTRACTION_COMPLETED",
-                "CLASSIFICATION_CORRECTED",
-                "EXTRACTION_COMPLETED",
                 "DOCUMENT_VALIDATED",
                 "DOCUMENT_SUBMITTED",
                 "REVIEWER_ASSIGNED",
+                "CLASSIFICATION_CORRECTED",
+                "EXTRACTION_COMPLETED",
                 "REVIEW_COMMENT_ADDED",
                 "CHANGES_REQUESTED",
                 "DOCUMENT_RESUBMITTED",

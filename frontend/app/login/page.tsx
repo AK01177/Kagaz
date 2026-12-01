@@ -1,402 +1,468 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import React, { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { AppShell, Button, Badge, Icon } from "../components/AppShell";
+import { useAuth } from "../context/AuthContext";
+import { supabase } from "../lib/supabase";
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || "";
-
-interface AuthUser {
-  user_id: string;
-  name: string;
-  email: string;
-  role: string;
-  organization_id: string;
-}
-
-export default function LoginPage() {
+function LoginForm() {
   const router = useRouter();
-  const [activeUser, setActiveUser] = useState<AuthUser | null>(null);
+  const searchParams = useSearchParams();
+  const {
+    user,
+    activeOrgId,
+    memberships,
+    isAuthenticated,
+    sessionExpired,
+    login,
+    register,
+    createOrganization,
+    joinOrganization,
+    logout,
+    clearSessionExpiredNotice,
+  } = useAuth();
+
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [role, setRole] = useState("REVIEWER");
+  const [fullName, setFullName] = useState("");
+  const [isRegistering, setIsRegistering] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [notice, setNotice] = useState<{ type: "success" | "error"; message: string } | null>(null);
+  // Signed in with Supabase, but this email is in no organization yet: offer to create one.
+  const [needsOrg, setNeedsOrg] = useState(false);
+  const [orgName, setOrgName] = useState("");
+  const [availableOrganizations, setAvailableOrganizations] = useState<{ organization_id: string; name: string }[]>([]);
+  const [selectedOrganization, setSelectedOrganization] = useState("");
+  const redirectParam = searchParams.get("redirect");
+  // After signing in, everyone picks an organization first (the picker then opens their home page).
+  const pickerPath = redirectParam ? `/org-select?redirect=${encodeURIComponent(redirectParam)}` : "/org-select";
+  const wasExpired = searchParams.get("session_expired") === "true" || sessionExpired;
+  const [notice, setNotice] = useState<{
+    type: "success" | "error" | "warning";
+    message: string;
+  } | null>(() =>
+    wasExpired
+      ? {
+          type: "warning",
+          message:
+            "Your session has expired or is invalid. Please sign in again to continue working in your organization workspace.",
+        }
+      : null
+  );
 
   useEffect(() => {
-    const timer = setTimeout(() => {
-      try {
-        const storedEmail =
-          localStorage.getItem("kagaz_user_email") ||
-          sessionStorage.getItem("kagaz_user_email");
-        const storedRole =
-          localStorage.getItem("kagaz_user_role") ||
-          sessionStorage.getItem("kagaz_user_role") || "REVIEWER";
-        const storedName =
-          localStorage.getItem("kagaz_user_name") ||
-          sessionStorage.getItem("kagaz_user_name") || "Soham Doshi";
+    if (!needsOrg) return;
+    let mounted = true;
+    fetch("/api/auth/organizations")
+      .then((response) => response.ok ? response.json() : Promise.reject(new Error("Could not load organizations.")))
+      .then((body) => { if (mounted) setAvailableOrganizations(Array.isArray(body.organizations) ? body.organizations : []); })
+      .catch(() => { if (mounted) setNotice({ type: "error", message: "Could not load the organization list. Please retry." }); });
+    return () => { mounted = false; };
+  }, [needsOrg]);
 
-        if (storedEmail) {
-          setActiveUser({
-            user_id: `usr_${storedEmail.split("@")[0]}`,
-            name: storedName,
-            email: storedEmail,
-            role: storedRole,
-            organization_id: "org_kagaz_primary",
-          });
-        }
-      } catch {}
-    }, 0);
-    return () => clearTimeout(timer);
-  }, []);
+  useEffect(() => {
+    if (sessionExpired) {
+      const timer = setTimeout(() => {
+        setNotice({
+          type: "warning",
+          message:
+            "Your session has expired or is invalid. Please sign in again to continue working in your organization workspace.",
+        });
+      }, 0);
+      return () => clearTimeout(timer);
+    }
+  }, [sessionExpired]);
 
-  async function handleLogin(e?: React.FormEvent, customEmail?: string, customRole?: string) {
-    if (e) e.preventDefault();
+  async function handleLogin(e: React.FormEvent) {
+    e.preventDefault();
     setLoading(true);
     setNotice(null);
 
-    const loginEmail = (customEmail || email).trim().toLowerCase();
-    const loginRole = (customRole || role).toUpperCase();
-
-    if (!loginEmail) {
-      setNotice({ type: "error", message: "Please provide a valid email address." });
+    const loginEmail = email.trim().toLowerCase();
+    if (!loginEmail || !password) {
+      setNotice({ type: "error", message: "Email and password are required." });
       setLoading(false);
       return;
     }
 
-    try {
-      const res = await fetch(`${API_URL}/api/auth/login`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: loginEmail, role: loginRole }),
-      });
+    const result = isRegistering
+      ? await register(fullName, loginEmail, password)
+      : await login(loginEmail, password);
+    setLoading(false);
 
-      if (!res.ok) {
-        throw new Error("Authentication rejected by backend.");
-      }
-
-      const data = await res.json();
-      const token = data.access_token;
-      const user = data.user;
-
-      localStorage.setItem("kagaz_token", token);
-      sessionStorage.setItem("kagaz_token", token);
-      localStorage.setItem("kagaz_user_email", user.email);
-      sessionStorage.setItem("kagaz_user_email", user.email);
-      localStorage.setItem("kagaz_user_role", user.role);
-      sessionStorage.setItem("kagaz_user_role", user.role);
-      localStorage.setItem("kagaz_user_name", user.name);
-      sessionStorage.setItem("kagaz_user_name", user.name);
-
-      setActiveUser(user);
-      setNotice({
-        type: "success",
-        message: `Authenticated as ${user.name} (${user.role}). JWT token anchored.`,
-      });
-      setTimeout(() => {
-        router.push("/documents");
-      }, 800);
-    } catch {
-      // Local fallback token generation if backend is temporarily unreachable
-      const mockToken = `kgz_jwt_${btoa(JSON.stringify({ sub: `usr_${loginEmail.split("@")[0]}`, email: loginEmail, role: loginRole, active: true, iat: Date.now() }))}`;
-      localStorage.setItem("kagaz_token", mockToken);
-      sessionStorage.setItem("kagaz_token", mockToken);
-      localStorage.setItem("kagaz_user_email", loginEmail);
-      localStorage.setItem("kagaz_user_role", loginRole);
-      localStorage.setItem("kagaz_user_name", loginEmail.split("@")[0].replace(".", " ").replace(/\b\w/g, (c) => c.toUpperCase()));
-
-      setActiveUser({
-        user_id: `usr_${loginEmail.split("@")[0]}`,
-        name: loginEmail.split("@")[0].replace(".", " ").replace(/\b\w/g, (c) => c.toUpperCase()),
-        email: loginEmail,
-        role: loginRole,
-        organization_id: "org_kagaz_primary",
-      });
-
-      setNotice({
-        type: "success",
-        message: `Offline session initialized as ${loginRole}. Session active.`,
-      });
-    } finally {
-      setLoading(false);
+    if (result.needsWorkspace) {
+      setNeedsOrg(true);
+      return;
     }
+
+    if (!result.success) {
+      setNotice({
+        type: "error",
+        message: result.error || "Authentication failed. Please verify your credentials.",
+      });
+      return;
+    }
+
+    if (isRegistering && "confirmationRequired" in result && result.confirmationRequired) {
+      setPassword("");
+      setNotice({ type: "success", message: "Account created. Check your email to confirm it, then sign in to set up your organization." });
+      return;
+    }
+    clearSessionExpiredNotice();
+    setPassword("");
+    setNotice({
+      type: "success",
+      message: "Authentication successful! Redirecting to workspace...",
+    });
+
+    setTimeout(() => {
+      router.push(pickerPath);
+    }, 600);
   }
 
   function handleLogout() {
-    localStorage.removeItem("kagaz_token");
-    sessionStorage.removeItem("kagaz_token");
-    localStorage.removeItem("kagaz_user_email");
-    sessionStorage.removeItem("kagaz_user_email");
-    localStorage.removeItem("kagaz_user_role");
-    sessionStorage.removeItem("kagaz_user_role");
-    localStorage.removeItem("kagaz_user_name");
-    sessionStorage.removeItem("kagaz_user_name");
-    setActiveUser(null);
+    logout();
     setNotice({ type: "success", message: "Signed out successfully." });
   }
 
+  const activeOrgName =
+    memberships.find((m) => m.organization_id === (activeOrgId || user?.organization_id))?.organization_name ||
+    activeOrgId ||
+    user?.organization_id;
+
+  async function handleCreateOrganization(e: React.FormEvent) {
+    e.preventDefault();
+    setLoading(true);
+    setNotice(null);
+    const result = await createOrganization(orgName.trim());
+    setLoading(false);
+    if (!result.success) {
+      setNotice({ type: "error", message: result.error || "Could not create the organization." });
+      return;
+    }
+    router.push(pickerPath);
+  }
+
+  async function handleJoinOrganization(e: React.FormEvent) {
+    e.preventDefault();
+    if (!selectedOrganization) return;
+    setLoading(true);
+    setNotice(null);
+    const result = await joinOrganization(selectedOrganization);
+    setLoading(false);
+    if (!result.success) {
+      setNotice({ type: "error", message: result.error || "Could not join that organization." });
+      return;
+    }
+    setNeedsOrg(false);
+    router.push(pickerPath);
+  }
+
+  const roleColor = (role?: string) => {
+    switch (role) {
+      case "SYSTEM_ADMIN":
+      case "ORG_ADMIN":
+        return "violet";
+      case "APPROVER":
+      case "REVIEWER":
+        return "green";
+      default:
+        return "green";
+    }
+  };
+
+  if (needsOrg && !isAuthenticated) {
+    return (
+      <div className="intake-body" style={{ maxWidth: "520px" }}>
+        {notice && (
+          <p role="alert" style={{ padding: "10px 12px", background: "var(--red-bg, #fef2f2)", color: "var(--red, #dc2626)", borderRadius: "5px", fontSize: "12px" }}>
+            {notice.message}
+          </p>
+        )}
+        <div className="library-card" style={{ marginTop: 0, padding: "24px" }}>
+          <span className="eyebrow">ONE LAST STEP</span>
+          <h2 style={{ margin: "6px 0 8px", font: "22px 'Newsreader', serif" }}>Choose how to get started</h2>
+          <p style={{ margin: "0 0 16px", fontSize: "12px", color: "var(--muted)", lineHeight: 1.5 }}>
+            Join an existing organization as a submitter, or create a new organization and become its administrator.
+          </p>
+          <form onSubmit={handleJoinOrganization} style={{ display: "flex", flexDirection: "column", gap: "14px", marginBottom: "20px", padding: "14px", border: "1px solid var(--line2, #e0ddd5)", borderRadius: "6px" }}>
+            <label style={{ fontSize: "11px", fontWeight: 500 }}>
+              Existing organization
+              <select required value={selectedOrganization} onChange={(e) => setSelectedOrganization(e.target.value)} style={{ display: "block", width: "100%", height: "36px", marginTop: "6px", border: "1px solid var(--line2, #e0ddd5)", borderRadius: "5px", padding: "0 10px", fontSize: "12px", background: "white" }}>
+                <option value="">Select an organization</option>
+                {availableOrganizations.map((organization) => <option key={organization.organization_id} value={organization.organization_id}>{organization.name}</option>)}
+              </select>
+            </label>
+            <Button variant="primary" type="submit" disabled={loading || !selectedOrganization}>{loading ? "Joining…" : "Join as submitter"}</Button>
+          </form>
+          <div style={{ borderTop: "1px solid var(--line2, #e0ddd5)", paddingTop: "16px" }}>
+            <span className="eyebrow">OR CREATE A NEW ORGANIZATION</span>
+          <form onSubmit={handleCreateOrganization} style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
+            <label style={{ fontSize: "11px", fontWeight: 500 }}>
+              Organization name
+              <input
+                required minLength={2} maxLength={120} value={orgName} onChange={(e) => setOrgName(e.target.value)}
+                placeholder="e.g. Gamma Ltd" autoFocus
+                style={{ display: "block", width: "100%", height: "36px", marginTop: "6px", border: "1px solid var(--line2, #e0ddd5)", borderRadius: "5px", padding: "0 12px", fontSize: "12px" }}
+              />
+            </label>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <Button variant="secondary" onClick={() => { logout(); setNeedsOrg(false); }}>Sign out</Button>
+              <Button variant="primary" type="submit" disabled={loading}>{loading ? "Creating…" : "Create organization"}</Button>
+            </div>
+          </form>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="intake-body" style={{ maxWidth: "720px" }}>
+      {notice && (
+        <div
+          style={{
+            padding: "12px 16px",
+            background:
+              notice.type === "success"
+                ? "var(--green-bg, #f0fdf4)"
+                : notice.type === "warning"
+                ? "var(--amber-bg, #fffbeb)"
+                : "var(--red-bg, #fef2f2)",
+            border: `1px solid ${
+              notice.type === "success"
+                ? "var(--green, #15803d)"
+                : notice.type === "warning"
+                ? "var(--amber, #b45309)"
+                : "var(--red, #dc2626)"
+            }`,
+            color:
+              notice.type === "success"
+                ? "var(--green, #15803d)"
+                : notice.type === "warning"
+                ? "var(--amber, #b45309)"
+                : "var(--red, #dc2626)",
+            borderRadius: "6px",
+            marginBottom: "20px",
+            fontSize: "12px",
+            lineHeight: 1.5,
+          }}
+        >
+          <b>
+            {notice.type === "success"
+              ? "Session Updated:"
+              : notice.type === "warning"
+              ? "Session Notification:"
+              : "Authentication Failed:"}
+          </b>{" "}
+          {notice.message}
+        </div>
+      )}
+
+      {isAuthenticated && user ? (
+        <div
+          className="library-card"
+          style={{ marginTop: 0, padding: "24px", marginBottom: "24px" }}
+        >
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "flex-start",
+              flexWrap: "wrap",
+              gap: "12px",
+            }}
+          >
+            <div>
+              <span className="eyebrow">ACTIVE CREDENTIALS</span>
+              <h2 style={{ margin: "6px 0 2px", font: "22px 'Newsreader', serif" }}>
+                {user.name}
+              </h2>
+              <p style={{ margin: 0, color: "var(--muted)", fontSize: "11px" }}>
+                <code>{user.email}</code> · User ID: <code>{user.user_id}</code>
+              </p>
+            </div>
+            <Badge tone={roleColor(user.role)}>{user.role}</Badge>
+          </div>
+
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))",
+              gap: "12px",
+              margin: "20px 0",
+              padding: "14px",
+              background: "var(--side, #f8f7f4)",
+              borderRadius: "6px",
+              fontSize: "11px",
+            }}
+          >
+            <div>
+              <span style={{ color: "var(--muted)", display: "block" }}>Active Organization</span>
+              <b>{activeOrgName}</b>
+            </div>
+            <div>
+              <span style={{ color: "var(--muted)", display: "block" }}>Membership Role</span>
+              <b>{user.role}</b>
+            </div>
+            <div>
+              <span style={{ color: "var(--muted)", display: "block" }}>Auth Mechanism</span>
+              <b>Supabase Auth session</b>
+            </div>
+          </div>
+
+          <div
+            style={{
+              display: "flex",
+              gap: "10px",
+              justifyContent: "space-between",
+              alignItems: "center",
+              flexWrap: "wrap",
+            }}
+          >
+            <Button variant="secondary" onClick={handleLogout}>
+              Sign Out of Workspace
+            </Button>
+            <Link
+              href={pickerPath}
+              className="btn primary"
+              style={{ textDecoration: "none", fontSize: "12px" }}
+            >
+              Choose organization →
+            </Link>
+          </div>
+        </div>
+      ) : null}
+
+      <div className="library-card" style={{ marginTop: 0, padding: "24px" }}>
+        <span className="eyebrow">SUPABASE AUTHENTICATION</span>
+        <h2 style={{ margin: "6px 0 16px", font: "20px 'Newsreader', serif" }}>
+          {isRegistering ? "Create your Kagaz account" : isAuthenticated ? "Sign in with a different account" : "Sign In to Kagaz"}
+        </h2>
+
+        {!supabase && (
+          <p role="alert" style={{ margin: "0 0 16px", padding: "10px 12px", background: "var(--red-bg, #fef2f2)", color: "var(--red, #dc2626)", borderRadius: "5px", fontSize: "12px" }}>
+            Sign-in is unavailable: Supabase is not configured. Set NEXT_PUBLIC_SUPABASE_URL and
+            NEXT_PUBLIC_SUPABASE_ANON_KEY in frontend/.env, then restart the dev server.
+          </p>
+        )}
+
+        <form onSubmit={handleLogin} style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
+          {isRegistering && <div>
+            <label htmlFor="name-input" style={{ display: "block", fontSize: "11px", fontWeight: 500, marginBottom: "6px" }}>Full Name</label>
+            <input id="name-input" type="text" required value={fullName} onChange={(e) => setFullName(e.target.value)} autoComplete="name" style={{ width: "100%", height: "36px", border: "1px solid var(--line2, #e0ddd5)", borderRadius: "5px", padding: "0 12px", background: "white", fontSize: "12px" }} />
+          </div>}
+          <div>
+            <label
+              htmlFor="email-input"
+              style={{ display: "block", fontSize: "11px", fontWeight: 500, marginBottom: "6px" }}
+            >
+              Work Email Address
+            </label>
+            <input
+              id="email-input"
+              type="email"
+              required
+              autoComplete="email"
+              placeholder="user@organization.com"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              style={{
+                width: "100%",
+                height: "36px",
+                border: "1px solid var(--line2, #e0ddd5)",
+                borderRadius: "5px",
+                padding: "0 12px",
+                background: "white",
+                fontSize: "12px",
+              }}
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor="password-input"
+              style={{ display: "block", fontSize: "11px", fontWeight: 500, marginBottom: "6px" }}
+            >
+              Password
+            </label>
+            <input
+              id="password-input"
+              type="password"
+              required
+              minLength={8}
+              autoComplete={isRegistering ? "new-password" : "current-password"}
+              placeholder="••••••••••••"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              style={{
+                width: "100%",
+                height: "36px",
+                border: "1px solid var(--line2, #e0ddd5)",
+                borderRadius: "5px",
+                padding: "0 12px",
+                background: "white",
+                fontSize: "12px",
+              }}
+            />
+          </div>
+
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              marginTop: "8px",
+              flexWrap: "wrap",
+              gap: "12px",
+            }}
+          >
+            <span style={{ fontSize: "11px", color: "var(--muted)" }}>
+              {isRegistering ? "Joining a company that already uses Kagaz? Ask its admin to add your email first, then sign in." : "Kagaz checks which organizations your email belongs to."}
+            </span>
+            <Button type="submit" variant="primary" icon="check" disabled={loading}>
+              {loading ? (isRegistering ? "Creating account..." : "Signing in...") : (isRegistering ? "Create Account →" : "Sign In →")}
+            </Button>
+          </div>
+        </form>
+        <button type="button" className="btn secondary" style={{ marginTop: "14px" }} onClick={() => { setIsRegistering((value) => !value); setNotice(null); }}>
+          {isRegistering ? "Already registered? Sign in" : "New to Kagaz? Create an account"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export default function LoginPage() {
   return (
     <AppShell>
       <header className="page-head">
         <div className="crumb">
           <Icon name="book" size={14} /> Workspace <span>/</span> Access &amp; Authentication
           <div className="sync">
-            <span className="brand-dot" /> Synced just now
+            <span className="brand-dot" /> Identity Verified
           </div>
         </div>
         <div className="head-main">
           <div>
             <h1>Session &amp; Credentials</h1>
-            <p className="subline">ROLE-BASED GOVERNANCE · JWT AUTHORIZATION</p>
+            <p className="subline">SUPABASE IDENTITY · ORGANIZATION ROLE AUTHORIZATION</p>
           </div>
           <div style={{ display: "flex", gap: "8px" }}>
-            <Link href="/documents" className="btn secondary" style={{ textDecoration: "none" }}>
+            <Link href="/workspace/documents" className="btn secondary" style={{ textDecoration: "none" }}>
               Intake Desk →
             </Link>
-            <Link href="/review" className="btn primary" style={{ textDecoration: "none" }}>
+            <Link href="/workspace/review" className="btn primary" style={{ textDecoration: "none" }}>
               Review Desk →
             </Link>
           </div>
         </div>
       </header>
 
-      <div className="intake-body" style={{ maxWidth: "860px" }}>
-        {notice && (
-          <div
-            style={{
-              padding: "12px 16px",
-              background: notice.type === "success" ? "var(--green-bg)" : "var(--red-bg)",
-              border: `1px solid ${notice.type === "success" ? "var(--green)" : "var(--red)"}`,
-              color: notice.type === "success" ? "var(--green)" : "var(--red)",
-              borderRadius: "6px",
-              marginBottom: "20px",
-              fontSize: "12px",
-            }}
-          >
-            <b>{notice.type === "success" ? "Session Updated:" : "Notice:"}</b> {notice.message}
-          </div>
-        )}
-
-        {/* Current Active Identity Card */}
-        {activeUser ? (
-          <div
-            className="library-card"
-            style={{ marginTop: 0, padding: "24px", marginBottom: "24px" }}
-          >
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
-              <div>
-                <span className="eyebrow">ACTIVE CREDENTIALS</span>
-                <h2 style={{ margin: "6px 0 2px", font: "22px 'Newsreader', serif" }}>
-                  {activeUser.name}
-                </h2>
-                <p style={{ margin: 0, color: "var(--muted)", fontSize: "11px" }}>
-                  <code>{activeUser.email}</code> · User ID: <code>{activeUser.user_id}</code>
-                </p>
-              </div>
-              <Badge tone={activeUser.role === "REVIEWER" ? "green" : "violet"}>
-                {activeUser.role} PRIVILEGES
-              </Badge>
-            </div>
-
-            <div
-              style={{
-                display: "grid",
-                gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))",
-                gap: "12px",
-                margin: "20px 0",
-                padding: "14px",
-                background: "var(--side)",
-                borderRadius: "6px",
-                fontSize: "11px",
-              }}
-            >
-              <div>
-                <span style={{ color: "var(--muted)", display: "block" }}>Organization</span>
-                <b>{activeUser.organization_id}</b>
-              </div>
-              <div>
-                <span style={{ color: "var(--muted)", display: "block" }}>Allowed Actions</span>
-                <b>{activeUser.role === "REVIEWER" ? "Upload, Review & Stamp" : activeUser.role === "ORG_ADMIN" ? "All Permissions" : "Upload Documents"}</b>
-              </div>
-              <div>
-                <span style={{ color: "var(--muted)", display: "block" }}>Auth Mechanism</span>
-                <b>HS256 Bearer Token</b>
-              </div>
-            </div>
-
-            <div style={{ display: "flex", gap: "10px", justifyContent: "flex-end" }}>
-              <Button variant="secondary" onClick={handleLogout}>
-                Sign Out of Workspace
-              </Button>
-            </div>
-          </div>
-        ) : null}
-
-        {/* Quick Demo Role Switcher */}
-        <div className="library-card" style={{ marginTop: 0, padding: "24px", marginBottom: "24px" }}>
-          <span className="eyebrow">INSTANT PERSONA SWITCHER</span>
-          <h2 style={{ margin: "6px 0 16px", font: "20px 'Newsreader', serif" }}>
-            Switch Platform Roles
-          </h2>
-          <p style={{ color: "var(--muted)", fontSize: "11px", margin: "0 0 16px" }}>
-            Test Kagaz permissions by switching between authorized role profiles:
-          </p>
-
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "12px" }}>
-            <div
-              style={{
-                border: "1px solid var(--line2)",
-                borderRadius: "6px",
-                padding: "16px",
-                background: "white",
-                cursor: "pointer",
-              }}
-              onClick={() => handleLogin(undefined, "soham.reviewer@kagaz.ai", "REVIEWER")}
-            >
-              <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "8px" }}>
-                <b>Soham Doshi</b>
-                <Badge tone="green">REVIEWER</Badge>
-              </div>
-              <p style={{ margin: "0 0 12px", fontSize: "10px", color: "var(--muted)" }}>
-                Auditor access: Inspect low-confidence files, override categories, and stamp certifications.
-              </p>
-              <Button variant="secondary" icon="stamp">
-                Sign In as Reviewer
-              </Button>
-            </div>
-
-            <div
-              style={{
-                border: "1px solid var(--line2)",
-                borderRadius: "6px",
-                padding: "16px",
-                background: "white",
-                cursor: "pointer",
-              }}
-              onClick={() => handleLogin(undefined, "jane.submitter@kagaz.ai", "SUBMITTER")}
-            >
-              <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "8px" }}>
-                <b>Jane Submitter</b>
-                <Badge tone="violet">SUBMITTER</Badge>
-              </div>
-              <p style={{ margin: "0 0 12px", fontSize: "10px", color: "var(--muted)" }}>
-                Intake access: Deposit multi-format invoices, receipts, and candidate records.
-              </p>
-              <Button variant="secondary" icon="inbox">
-                Sign In as Submitter
-              </Button>
-            </div>
-
-            <div
-              style={{
-                border: "1px solid var(--line2)",
-                borderRadius: "6px",
-                padding: "16px",
-                background: "white",
-                cursor: "pointer",
-              }}
-              onClick={() => handleLogin(undefined, "admin@kagaz.ai", "ORG_ADMIN")}
-            >
-              <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "8px" }}>
-                <b>System Admin</b>
-                <Badge tone="amber">ORG_ADMIN</Badge>
-              </div>
-              <p style={{ margin: "0 0 12px", fontSize: "10px", color: "var(--muted)" }}>
-                Administrator access: Manage user permissions, system health, and org policy documents.
-              </p>
-              <Button variant="secondary" icon="settings">
-                Sign In as Admin
-              </Button>
-            </div>
-          </div>
-        </div>
-
-        {/* Custom Login Form */}
-        <div className="library-card" style={{ marginTop: 0, padding: "24px" }}>
-          <span className="eyebrow">CUSTOM CREDENTIALS</span>
-          <h2 style={{ margin: "6px 0 16px", font: "20px 'Newsreader', serif" }}>
-            Enter Custom Account
-          </h2>
-
-          <form onSubmit={handleLogin} style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
-            <div>
-              <label style={{ display: "block", fontSize: "11px", fontWeight: 500, marginBottom: "6px" }}>
-                Work Email Address
-              </label>
-              <input
-                type="email"
-                required
-                placeholder="name@enterprise.com"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                style={{
-                  width: "100%",
-                  height: "36px",
-                  border: "1px solid var(--line2)",
-                  borderRadius: "5px",
-                  padding: "0 12px",
-                  background: "white",
-                  fontSize: "12px",
-                }}
-              />
-            </div>
-
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "14px" }}>
-              <div>
-                <label style={{ display: "block", fontSize: "11px", fontWeight: 500, marginBottom: "6px" }}>
-                  Password
-                </label>
-                <input
-                  type="password"
-                  placeholder="••••••••••••"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  style={{
-                    width: "100%",
-                    height: "36px",
-                    border: "1px solid var(--line2)",
-                    borderRadius: "5px",
-                    padding: "0 12px",
-                    background: "white",
-                    fontSize: "12px",
-                  }}
-                />
-              </div>
-
-              <div>
-                <label style={{ display: "block", fontSize: "11px", fontWeight: 500, marginBottom: "6px" }}>
-                  Request Role
-                </label>
-                <select
-                  value={role}
-                  onChange={(e) => setRole(e.target.value)}
-                  style={{
-                    width: "100%",
-                    height: "36px",
-                    border: "1px solid var(--line2)",
-                    borderRadius: "5px",
-                    padding: "0 12px",
-                    background: "white",
-                    fontSize: "12px",
-                  }}
-                >
-                  <option value="REVIEWER">Reviewer / Auditor</option>
-                  <option value="SUBMITTER">Submitter</option>
-                  <option value="APPROVER">Approver</option>
-                  <option value="ORG_ADMIN">Organization Admin</option>
-                </select>
-              </div>
-            </div>
-
-            <div style={{ display: "flex", justifyContent: "flex-end", marginTop: "8px" }}>
-              <Button type="submit" variant="primary" icon="check" disabled={loading}>
-                {loading ? "Authenticating..." : "Authenticate Session →"}
-              </Button>
-            </div>
-          </form>
-        </div>
-      </div>
+      <Suspense fallback={<div style={{ padding: "32px", fontSize: "12px" }}>Loading session form...</div>}>
+        <LoginForm />
+      </Suspense>
     </AppShell>
   );
 }

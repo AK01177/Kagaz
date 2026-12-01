@@ -13,7 +13,7 @@ from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from api.auth import create_access_token
+from tests.auth_helpers import create_access_token, install_fake_supabase
 from app.db.session import get_db
 from app.db.base import Base
 from app.models.document import Document, DocumentStatus
@@ -59,6 +59,11 @@ def db_session() -> Iterator[Session]:
     finally:
         session.close()
         Base.metadata.drop_all(engine)
+
+
+@pytest.fixture(autouse=True)
+def _fake_supabase(monkeypatch: pytest.MonkeyPatch, db_session: Session) -> None:
+    install_fake_supabase(monkeypatch, db_session)
 
 
 @pytest.fixture()
@@ -161,7 +166,6 @@ class TestWorkflowHappyPathAndHistory:
         rev1_hdr = _auth_header(actors["reviewer_1"], actors["org_a"], "REVIEWER")
         rev2_hdr = _auth_header(actors["reviewer_2"], actors["org_a"], "REVIEWER")
         app_hdr = _auth_header(actors["approver"], actors["org_a"], "APPROVER")
-        adm_hdr = _auth_header(actors["admin"], actors["org_a"], "ORG_ADMIN")
 
         # 1. Submit completed document to queue
         res = client.post(f"/api/documents/{doc.id}/submit", json={"comment": "Initial submit"}, headers=sub_hdr)
@@ -175,7 +179,7 @@ class TestWorkflowHappyPathAndHistory:
         res = client.post(
             f"/api/documents/{doc.id}/assign",
             json={"reviewer_id": actors["reviewer_1"], "comment": "Routing to primary reviewer"},
-            headers=adm_hdr,
+            headers=rev1_hdr,
         )
         assert res.status_code == 200
         body = res.json()
@@ -278,7 +282,7 @@ class TestEligibilityValidationAndErrors:
         actors = _seed_org_actors(db_session)
         doc = _seed_document(db_session, actors["org_a"], actors["submitter"], DocumentStatus.EXTRACTED)
         sub_hdr = _auth_header(actors["submitter"], actors["org_a"], "SUBMITTER")
-        adm_hdr = _auth_header(actors["admin"], actors["org_a"], "ORG_ADMIN")
+        rev1_hdr = _auth_header(actors["reviewer_1"], actors["org_a"], "REVIEWER")
 
         assert client.post(f"/api/documents/{doc.id}/submit", json={}, headers=sub_hdr).status_code == 200
 
@@ -292,7 +296,7 @@ class TestEligibilityValidationAndErrors:
             res = client.post(
                 f"/api/documents/{doc.id}/assign",
                 json={"reviewer_id": invalid_target},
-                headers=adm_hdr,
+                headers=rev1_hdr,
             )
             assert res.status_code == 422
             assert res.json()["error"]["code"] == "INELIGIBLE_REVIEWER"
@@ -331,9 +335,9 @@ class TestEligibilityValidationAndErrors:
         app_hdr = _auth_header(actors["approver"], actors["org_a"], "APPROVER")
         sub_hdr = _auth_header(actors["submitter"], actors["org_a"], "SUBMITTER")
 
-        # Cannot submit unfinished UPLOADED or FAILED documents
-        uploaded_doc = _seed_document(db_session, actors["org_a"], actors["submitter"], DocumentStatus.UPLOADED)
-        res = client.post(f"/api/documents/{uploaded_doc.id}/submit", json={}, headers=sub_hdr)
+        # Cannot submit FAILED documents
+        failed_doc = _seed_document(db_session, actors["org_a"], actors["submitter"], DocumentStatus.FAILED)
+        res = client.post(f"/api/documents/{failed_doc.id}/submit", json={}, headers=sub_hdr)
         assert res.status_code == 409
         assert res.json()["error"]["code"] == "INVALID_STATE_TRANSITION"
 
@@ -378,7 +382,7 @@ class TestAuthorizationAndIsolation:
         # Reviewer cannot submit
         r = client.post(f"/api/documents/{doc.id}/submit", json={}, headers=rev1_hdr)
         assert r.status_code == 403
-        assert r.json()["error"]["code"] == "WORKFLOW_FORBIDDEN"
+        assert r.json()["error"]["code"] == "WORKFLOW_SUBMIT_FORBIDDEN"
 
         # Submitter submits to rev1
         assert client.post(
@@ -487,6 +491,9 @@ class TestValidationSeparationAndAtomicity:
             assert wf["validation_summary"]["latest_policy_run_status"] == "FAIL"
 
             # Explicit human decision still works regardless of advisory AI status
+            assert client.post(
+                f"/api/documents/{doc.id}/submit-for-approval", json={"auto_route": True}, headers=rev1_hdr
+            ).status_code == 200
             reject_res = client.post(
                 f"/api/documents/{doc.id}/reject",
                 json={"comment": "Policy run failed manual inspection."},

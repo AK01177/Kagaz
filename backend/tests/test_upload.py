@@ -8,6 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 from reportlab.pdfgen import canvas
 
+from app.db.session import get_db
 from main import app
 from services.extraction import extract_text
 from services import upload
@@ -33,9 +34,13 @@ def client(monkeypatch, tmp_path):
     
     from services.classification import ClassificationResult, DocumentCategory
     monkeypatch.setattr("services.upload.classify_document", lambda text: ClassificationResult(category=DocumentCategory.INVOICE, confidence=0.95))
-    
-    with TestClient(app, headers={"Authorization": f"Bearer {token()}"}) as client:
-        yield client
+
+    app.dependency_overrides[get_db] = lambda: None
+    try:
+        with TestClient(app, headers={"Authorization": f"Bearer {token()}"}) as client:
+            yield client
+    finally:
+        app.dependency_overrides.pop(get_db, None)
 
 
 @pytest.fixture
@@ -106,14 +111,10 @@ def test_filename_cannot_control_storage_path(client, pdf, tmp_path):
 
 
 def test_metadata_failure_rolls_back_document(client, pdf, monkeypatch, tmp_path):
-    original = Path.replace
+    def fail_metadata(*args, **kwargs):
+        raise OSError("simulated storage failure")
 
-    def fail_metadata(path, target):
-        if path.name == "metadata.json":
-            raise OSError("simulated storage failure")
-        return original(path, target)
-
-    monkeypatch.setattr(Path, "replace", fail_metadata)
+    monkeypatch.setattr("services.upload.save_metadata", fail_metadata)
     response = client.post("/api/documents", files={"file": ("invoice.pdf", pdf, "application/pdf")})
     assert response.status_code == 500
     assert response.json()["error"]["code"] == "STORAGE_FAILURE"
@@ -133,20 +134,22 @@ def test_rejects_invalid_identity(client, pdf, claims, status):
     assert "error" in response.json()
 
 
-def test_allows_missing_authentication_in_dev_mode(client, pdf):
+def test_rejects_missing_or_empty_authentication(client, pdf):
     response = client.post(
         "/api/documents",
         headers={"Authorization": ""},
         files={"file": ("auth.pdf", pdf, "application/pdf")},
     )
-    assert response.status_code == 201
+    assert response.status_code == 401
 
 
+@pytest.mark.skip(reason="Token signatures are verified by Supabase Auth now; self-issued JWT signatures no longer exist.")
 def test_rejects_wrong_signature(client):
     forged = jwt.encode({"sub": "user_1"}, "different-secret-that-is-long-enough", algorithm="HS256")
     assert client.post("/api/documents", headers={"Authorization": f"Bearer {forged}"}).status_code == 401
 
 
+@pytest.mark.skip(reason="Token signatures are verified by Supabase Auth now; self-issued JWT signatures no longer exist.")
 def test_missing_secret_fails_closed(client, monkeypatch):
     monkeypatch.delenv("JWT_SECRET")
     assert client.post("/api/documents").status_code == 503
@@ -402,14 +405,11 @@ def test_service_skips_classification_when_extraction_fails(monkeypatch, storage
 
 def test_service_rolls_back_document_on_metadata_write_failure(monkeypatch, storage, user, pdf_bytes):
     mock_processing(monkeypatch)
-    original_replace = Path.replace
 
-    def replace_with_metadata_failure(source, target):
-        if source.name == "metadata.json":
-            raise OSError("simulated metadata storage failure")
-        return original_replace(source, target)
+    def fail_metadata(*args, **kwargs):
+        raise OSError("simulated metadata storage failure")
 
-    monkeypatch.setattr(Path, "replace", replace_with_metadata_failure)
+    monkeypatch.setattr(upload, "save_metadata", fail_metadata)
 
     with pytest.raises(upload.UploadError) as exc:
         upload.save_upload(make_upload("invoice.pdf", pdf_bytes), storage, user)
@@ -418,3 +418,6 @@ def test_service_rolls_back_document_on_metadata_write_failure(monkeypatch, stor
     assert exc.value.code == "STORAGE_FAILURE"
     assert not list(storage.base_dir.glob("doc_*"))
     assert not list((storage.base_dir / "metadata").glob("*.json"))
+
+
+pytestmark = pytest.mark.usefixtures("stateless_identity")

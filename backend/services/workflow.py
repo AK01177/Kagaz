@@ -8,13 +8,12 @@ state changes alongside append-only transition history.
 """
 from __future__ import annotations
 
-import json
 import logging
 from datetime import datetime, timezone
 from typing import Any, List, Optional
 
 from sqlalchemy import or_
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, object_session
 
 from app.models.document import Document, DocumentStatus
 from app.models.extraction import Extraction
@@ -23,6 +22,8 @@ from app.models.policy_validation import PolicyValidationRun
 from app.models.user import User
 from app.models.validation import ValidationResult
 from app.models.workflow import AuditEvent, DocumentTransition, ReviewComment, WorkflowAction
+from services.document_access import can_view_document
+from services.policy_visibility import visible_policy_run
 from services.audit import build_audit_event, sanitize_audit_text
 from app.schemas.workflow import (
     AuditEventResponse,
@@ -40,7 +41,9 @@ from app.schemas.workflow import (
     ReviewValidationEvidenceResponse,
     ValidationSummaryResponse,
 )
+from services.document_metadata import load_metadata, save_metadata
 from storage.document_storage import DocumentStorage
+from storage.s3_document_storage import get_document_storage
 
 logger = logging.getLogger(__name__)
 
@@ -62,7 +65,9 @@ class WorkflowError(Exception):
         self.details = details or {}
 
 
+# UPLOADED is included so a document whose AI processing failed can still be reviewed by a person.
 COMPLETED_PRE_REVIEW_STATUSES = {
+    DocumentStatus.UPLOADED,
     DocumentStatus.CLASSIFIED,
     DocumentStatus.EXTRACTED,
     DocumentStatus.VALIDATED,
@@ -83,28 +88,20 @@ SUBMIT_FOR_APPROVAL_ALLOWED_FROM = {
     DocumentStatus.IN_REVIEW,
 }
 DECISION_ALLOWED_FROM = {
-    DocumentStatus.IN_REVIEW,
     DocumentStatus.PENDING_APPROVAL,
 }
 
 SUBMIT_CALLER_ROLES = {"SUBMITTER", "ORG_ADMIN", "SYSTEM_ADMIN"}
-ASSIGN_REVIEWER_CALLER_ROLES = {"REVIEWER", "APPROVER", "ORG_ADMIN", "SYSTEM_ADMIN"}
+ASSIGN_REVIEWER_CALLER_ROLES = {"REVIEWER", "ORG_ADMIN", "SYSTEM_ADMIN"}
 REQUEST_CHANGES_REVIEWER_ROLES = {"REVIEWER", "APPROVER", "ORG_ADMIN", "SYSTEM_ADMIN"}
 REQUEST_CHANGES_APPROVAL_ROLES = {"APPROVER", "ORG_ADMIN", "SYSTEM_ADMIN"}
 SUBMIT_FOR_APPROVAL_CALLER_ROLES = {"REVIEWER", "ORG_ADMIN", "SYSTEM_ADMIN"}
 APPROVER_CALLER_ROLES = {"APPROVER", "ORG_ADMIN", "SYSTEM_ADMIN"}
 ADMIN_OVERRIDE_ROLES = {"ORG_ADMIN", "SYSTEM_ADMIN"}
 
-ELIGIBLE_REVIEWER_ROLES = {
-    MembershipRole.REVIEWER,
-    MembershipRole.ORG_ADMIN,
-    MembershipRole.SYSTEM_ADMIN,
-}
-ELIGIBLE_APPROVER_ROLES = {
-    MembershipRole.APPROVER,
-    MembershipRole.ORG_ADMIN,
-    MembershipRole.SYSTEM_ADMIN,
-}
+# Admins cannot open documents, so work must never be assigned to them.
+ELIGIBLE_REVIEWER_ROLES = {MembershipRole.REVIEWER}
+ELIGIBLE_APPROVER_ROLES = {MembershipRole.APPROVER}
 
 
 REVIEW_QUEUE_CALLER_ROLES = {"REVIEWER", "APPROVER", "ORG_ADMIN", "SYSTEM_ADMIN"}
@@ -126,7 +123,6 @@ REVIEWER_QUEUE_STATUSES = {
     DocumentStatus.CHANGES_REQUESTED,
 }
 APPROVER_QUEUE_STATUSES = {
-    DocumentStatus.IN_REVIEW,
     DocumentStatus.PENDING_APPROVAL,
 }
 
@@ -159,12 +155,25 @@ def _normalize_comment(comment: Optional[str]) -> Optional[str]:
     return stripped or None
 
 
-def _require_role(actor: dict, allowed_roles: set[str], action_label: str) -> tuple[str, str]:
+from app.core.permissions import Permission, identity_has_permission
+
+
+def _require_role(
+    actor: dict,
+    allowed_roles: set[str],
+    action_label: str,
+    *,
+    required_permission: Optional[Permission] = None,
+) -> tuple[str, str]:
     actor_id = str(actor.get("sub") or "").strip()
     actor_role = str(actor.get("role") or "").strip().upper()
     if not actor_id or not actor.get("active", False):
         raise WorkflowError(403, "WORKFLOW_FORBIDDEN", "An active authenticated account is required.")
-    if actor_role not in allowed_roles:
+    has_permission = (
+        required_permission is not None
+        and identity_has_permission(actor, required_permission)
+    )
+    if actor_role not in allowed_roles and not has_permission:
         raise WorkflowError(
             403,
             "WORKFLOW_FORBIDDEN",
@@ -189,6 +198,11 @@ def _get_scoped_document(db: Session, document_id: str, organization_id: str) ->
             "Document was not found in your organization.",
         )
     return document
+
+
+def _enforce_submitter_ownership(document: Document, actor_id: str, actor_role: str) -> None:
+    if actor_role == "SUBMITTER" and document.uploaded_by != actor_id:
+        raise WorkflowError(403, "WORKFLOW_FORBIDDEN", "Submitters may only submit documents they uploaded.")
 
 
 def _validate_invalid_transition(
@@ -286,21 +300,39 @@ def _enforce_assignee_ownership(
         )
 
 
+def _enforce_reassignment_rule(
+    db: Session, organization_id: str, current_id: Optional[str], actor_id: str, target_id: str
+) -> None:
+    """Reviewers may hand over their own document, or take one that nobody is working on."""
+    if current_id == actor_id:
+        return
+    if current_id is not None:
+        try:
+            _resolve_eligible_member(
+                db, organization_id, current_id, ELIGIBLE_REVIEWER_ROLES, MembershipRole.REVIEWER
+            )
+        except WorkflowError:
+            pass  # the assigned reviewer is no longer active, so the document may be taken over
+        else:
+            raise WorkflowError(403, "WORKFLOW_FORBIDDEN", "Document is currently assigned to another reviewer.")
+    if target_id != actor_id:
+        raise WorkflowError(403, "WORKFLOW_FORBIDDEN", "You can only assign this document to yourself.")
+
+
 def _sync_sidecar_metadata(document: Document, storage: Optional[DocumentStorage] = None) -> None:
     """Mirror workflow status and assignees to local JSON metadata sidecar after DB commit."""
     try:
-        doc_storage = storage or DocumentStorage()
-        metadata_path = doc_storage.base_dir / "metadata" / f"{document.id}.json"
-        if not metadata_path.exists():
+        doc_storage = storage or get_document_storage()
+        meta = load_metadata(document.id, doc_storage, object_session(document))
+        if meta is None:
             return
-        meta = json.loads(metadata_path.read_text(encoding="utf-8"))
         meta["status"] = document.status.value
         meta["assigned_reviewer_id"] = document.assigned_reviewer_id
         meta["assigned_approver_id"] = document.assigned_approver_id
         meta["revision_number"] = document.revision_number
         if document.workflow_updated_at is not None:
             meta["workflow_updated_at"] = document.workflow_updated_at.isoformat()
-        metadata_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+        save_metadata(document.id, meta, doc_storage, object_session(document))
     except Exception as exc:
         logger.debug("Non-fatal sidecar workflow sync failure for %s: %s", document.id, exc)
 
@@ -482,6 +514,9 @@ def get_document_workflow(
     if not actor.get("active", False) or not org_id:
         raise WorkflowError(403, "WORKFLOW_FORBIDDEN", "An active organization account is required.")
     document = _get_scoped_document(db, document_id, org_id)
+    _enforce_document_read_permission(
+        document, str(actor.get("sub") or "").strip(), str(actor.get("role") or "").strip().upper()
+    )
     return _build_workflow_response(db, document)
 
 
@@ -526,6 +561,7 @@ def submit_document(
     """Submit a completed document for review, optionally assigning/routing a reviewer."""
     actor_id, actor_role = _require_role(actor, SUBMIT_CALLER_ROLES, "submit documents for review")
     document = _get_scoped_document(db, document_id, str(actor["organization_id"]))
+    _enforce_submitter_ownership(document, actor_id, actor_role)
     _validate_invalid_transition(document, COMPLETED_PRE_REVIEW_STATUSES, "submit")
 
     resolved_reviewer = _resolve_eligible_member(
@@ -589,6 +625,8 @@ def assign_reviewer(
         auto_route=auto_route,
     )
     previous_reviewer = document.assigned_reviewer_id
+    if actor_role == "REVIEWER":
+        _enforce_reassignment_rule(db, document.organization_id, previous_reviewer, actor_id, resolved_reviewer)
     action = (
         WorkflowAction.REASSIGN_REVIEWER
         if previous_reviewer is not None
@@ -625,6 +663,13 @@ def request_changes(
     actor_id, actor_role = _require_role(actor, REQUEST_CHANGES_REVIEWER_ROLES, "request changes")
     document = _get_scoped_document(db, document_id, str(actor["organization_id"]))
     _validate_invalid_transition(document, REQUEST_CHANGES_ALLOWED_FROM, "request changes on")
+
+    if document.status == DocumentStatus.IN_REVIEW and actor_role == "APPROVER":
+        raise WorkflowError(
+            403,
+            "WORKFLOW_FORBIDDEN",
+            "Approvers can request changes only after the reviewer submits the document for approval.",
+        )
 
     if (
         document.status == DocumentStatus.PENDING_APPROVAL
@@ -693,6 +738,7 @@ def resubmit_document(
     """Resubmit a CHANGES_REQUESTED document while preserving full transition history."""
     actor_id, actor_role = _require_role(actor, SUBMIT_CALLER_ROLES, "resubmit documents")
     document = _get_scoped_document(db, document_id, str(actor["organization_id"]))
+    _enforce_submitter_ownership(document, actor_id, actor_role)
     _validate_invalid_transition(document, RESUBMIT_ALLOWED_FROM, "resubmit")
 
     previous_reviewer = document.assigned_reviewer_id
@@ -823,7 +869,12 @@ def decide_document(
 ) -> DocumentWorkflowResponse:
     """Record an explicit human APPROVE or REJECT decision from an authorized approver."""
     action_label = "approve documents" if approve else "reject documents"
-    actor_id, actor_role = _require_role(actor, APPROVER_CALLER_ROLES, action_label)
+    actor_id, actor_role = _require_role(
+        actor,
+        APPROVER_CALLER_ROLES,
+        action_label,
+        required_permission=Permission.WORKFLOW_DECIDE,
+    )
     document = _get_scoped_document(db, document_id, str(actor["organization_id"]))
     _validate_invalid_transition(
         document,
@@ -883,41 +934,17 @@ def _enforce_document_read_permission(
     actor_id: str,
     actor_role: str,
 ) -> None:
-    if actor_role in ADMIN_OVERRIDE_ROLES or actor_role in {"AUDITOR", "COMPLIANCE"}:
+    if actor_role in {"AUDITOR", "COMPLIANCE"}:
         return
-    if actor_role == "SUBMITTER":
-        if document.uploaded_by != actor_id:
-            raise WorkflowError(
-                403,
-                "WORKFLOW_FORBIDDEN",
-                "Submitters may only view their own documents.",
-            )
-        return
-    if actor_role == "REVIEWER":
-        if document.assigned_reviewer_id not in (None, actor_id):
-            raise WorkflowError(
-                403,
-                "WORKFLOW_FORBIDDEN",
-                "Document is assigned to another reviewer.",
-            )
-        return
-    if actor_role == "APPROVER":
-        if document.assigned_approver_id not in (None, actor_id):
-            raise WorkflowError(
-                403,
-                "WORKFLOW_FORBIDDEN",
-                "Document is assigned to another approver.",
-            )
-        return
-    raise WorkflowError(403, "WORKFLOW_FORBIDDEN", "Not permitted to view this document.")
+    if not can_view_document(document, actor_id, actor_role):
+        raise WorkflowError(403, "WORKFLOW_FORBIDDEN", "You do not have access to this document.")
 
 
-def _load_ocr_text(document_id: str, storage: Optional[DocumentStorage]) -> Optional[str]:
+def _load_ocr_text(document_id: str, storage: Optional[DocumentStorage], db: Optional[Session] = None) -> Optional[str]:
     try:
-        doc_storage = storage or DocumentStorage()
-        meta_path = doc_storage.base_dir / "metadata" / f"{document_id}.json"
-        if meta_path.exists():
-            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        doc_storage = storage or get_document_storage()
+        meta = load_metadata(document_id, doc_storage, db)
+        if meta is not None:
             ocr = meta.get("ocr_text")
             if isinstance(ocr, str) and ocr.strip():
                 return ocr
@@ -1027,6 +1054,20 @@ def get_approval_queue(
     return ReviewQueueResponse(items=items, total=len(items))
 
 
+def _review_policy_run(db: Session, run: PolicyValidationRun, role: str) -> ReviewPolicyValidationRunResponse:
+    visible = visible_policy_run(db, run, role)
+    return ReviewPolicyValidationRunResponse(
+        id=run.id,
+        status=run.status,
+        summary=visible["summary"],
+        retrieval_outcome=run.retrieval_outcome,
+        policy_versions=visible["policy_versions"],
+        requested_by=run.requested_by,
+        created_at=run.created_at,
+        findings=[ReviewPolicyFindingResponse(**finding) for finding in visible["findings"]],
+    )
+
+
 def get_document_review_detail(
     db: Session,
     document_id: str,
@@ -1097,24 +1138,9 @@ def get_document_review_detail(
     return DocumentReviewDetailResponse(
         document=_to_queue_item(document),
         extractions=[ReviewExtractionItemResponse.model_validate(row) for row in extraction_rows],
-        ocr_text=_load_ocr_text(document.id, storage),
+        ocr_text=_load_ocr_text(document.id, storage, object_session(document)),
         validation=ReviewValidationEvidenceResponse.model_validate(validation_row) if validation_row else None,
-        policy_validation_runs=[
-            ReviewPolicyValidationRunResponse(
-                id=run.id,
-                status=run.status,
-                summary=run.summary,
-                retrieval_outcome=run.retrieval_outcome,
-                policy_versions=list(run.policy_versions or []),
-                requested_by=run.requested_by,
-                created_at=run.created_at,
-                findings=[
-                    ReviewPolicyFindingResponse.model_validate(finding)
-                    for finding in run.findings
-                ],
-            )
-            for run in policy_runs
-        ],
+        policy_validation_runs=[_review_policy_run(db, run, actor_role) for run in policy_runs],
         comments=[ReviewCommentResponse.model_validate(row) for row in comment_rows],
         history=[DocumentTransitionResponse.model_validate(row) for row in transition_rows],
         audit_events=[AuditEventResponse.model_validate(row) for row in audit_rows],
@@ -1131,6 +1157,7 @@ def add_review_comment(
     """Persist a standalone review comment together with an audit event atomically."""
     actor_id, actor_role = _require_role(actor, REVIEW_COMMENT_CALLER_ROLES, "submit review comments")
     document = _get_scoped_document(db, document_id, str(actor["organization_id"]))
+    _enforce_document_read_permission(document, actor_id, actor_role)
     _validate_invalid_transition(document, REVIEW_COMMENT_ALLOWED_STATUSES, "comment on")
     _enforce_assignee_ownership(actor_id, actor_role, document.assigned_reviewer_id, "REVIEWER", "reviewer")
     _enforce_assignee_ownership(actor_id, actor_role, document.assigned_approver_id, "APPROVER", "approver")

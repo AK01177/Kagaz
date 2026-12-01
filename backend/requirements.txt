@@ -11,7 +11,6 @@ pypdf
 reportlab
 python-multipart
 PyJWT>=2.10,<3
-typesafe-sdk
 alembic
 openai
 pgvector
@@ -19,3 +18,8 @@ pdf2image
 rapidocr_onnxruntime
 Pillow
 numpy
+python-docx
+boto3
+moto[s3]
+redis
+fakeredis

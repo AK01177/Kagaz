@@ -71,8 +71,8 @@ class TestInvalidDocumentIdErrors:
     def test_get_nonexistent_document(self, client):
         assert client.get("/api/documents/doc_fake_123").status_code == 404
 
-    def test_classify_nonexistent_document(self, client):
-        assert client.post("/api/documents/doc_fake_123/classify").status_code == 404
+    def test_classify_nonexistent_document(self, client, reviewer_headers):
+        assert client.post("/api/documents/doc_fake_123/classify", headers=reviewer_headers).status_code == 404
 
     def test_correct_nonexistent_document(self, client, reviewer_headers):
         resp = client.patch(
@@ -117,6 +117,7 @@ class TestAuthErrors:
         )
         assert resp.status_code == 403
 
+    @pytest.mark.skip(reason="Token signatures are verified by Supabase Auth now; self-issued JWT signatures no longer exist.")
     def test_forged_signature_returns_401(self, client, sample_pdf):
         forged = jwt.encode(
             {"sub": "evil", "role": "SUBMITTER", "organization_id": "org",
@@ -132,14 +133,14 @@ class TestAuthErrors:
         )
         assert resp.status_code == 401
 
-    def test_dev_mode_allows_unauthenticated_upload(
+    def test_missing_credentials_returns_401(
         self, unauthenticated_client, sample_pdf
     ):
         resp = unauthenticated_client.post(
             "/api/documents",
             files={"file": ("test.pdf", sample_pdf, "application/pdf")},
         )
-        assert resp.status_code == 201
+        assert resp.status_code == 401
 
     def test_submitter_cannot_correct_classification(self, client, sample_pdf):
         """Submitters cannot correct document classifications (403)."""
@@ -160,7 +161,7 @@ class TestReclassifyProviderErrors:
     the classification or extraction step fails."""
 
     def test_reclassify_with_provider_failure_returns_error(
-        self, client, sample_pdf, monkeypatch
+        self, client, sample_pdf, monkeypatch, reviewer_headers
     ):
         doc_id = upload_document(client, sample_pdf)["body"]["document_id"]
 
@@ -168,7 +169,7 @@ class TestReclassifyProviderErrors:
         _OpenRouterMock.inject_failure(
             httpx.RequestError("Simulated provider timeout")
         )
-        resp = client.post(f"/api/documents/{doc_id}/classify")
+        resp = client.post(f"/api/documents/{doc_id}/classify", headers=reviewer_headers)
         # The endpoint wraps ExtractionError/ClassificationError as 422
         # and other exceptions as 500.
         assert resp.status_code in (422, 500)
@@ -207,3 +208,6 @@ class TestInvalidCorrectionPayloads:
             json={"category": ""},
         )
         assert resp.status_code == 422
+
+
+pytestmark = pytest.mark.usefixtures("stateless_identity")

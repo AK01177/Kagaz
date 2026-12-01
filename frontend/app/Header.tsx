@@ -1,39 +1,19 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import React from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { useAuth } from "./context/AuthContext";
+import { NotificationCenter } from "./components/NotificationCenter";
+import { homeForRole } from "./lib/roles";
 
-interface HeaderProps {
-  queueCount?: number;
-}
-
-export function Header({ queueCount = 4 }: HeaderProps) {
+export function Header() {
   const pathname = usePathname();
+  const { user, isAuthenticated, activeOrgId } = useAuth();
+
   const isHome = pathname === "/";
-  const isIntake = pathname === "/documents";
-  const isReview = pathname.startsWith("/review");
   const isLogin = pathname === "/login";
-
-  const [userEmail, setUserEmail] = useState<string | null>(null);
-
-  useEffect(() => {
-    let timeoutId: ReturnType<typeof setTimeout> | null = null;
-    try {
-      const email =
-        localStorage.getItem("kagaz_user_email") ||
-        sessionStorage.getItem("kagaz_user_email") ||
-        null;
-      if (email) {
-        timeoutId = setTimeout(() => {
-          setUserEmail(email);
-        }, 0);
-      }
-    } catch {}
-    return () => {
-      if (timeoutId) clearTimeout(timeoutId);
-    };
-  }, []);
+  const displayName = user?.name || user?.email?.split("@")[0];
 
   return (
     <header className="header">
@@ -44,40 +24,28 @@ export function Header({ queueCount = 4 }: HeaderProps) {
         <Link
           href="/"
           className={isHome ? "active" : ""}
-          style={isHome ? { color: "var(--ink)", fontWeight: 600 } : undefined}
         >
           Manifesto
         </Link>
         <Link
-          href="/documents"
-          className={isIntake ? "active" : ""}
-          style={isIntake ? { color: "var(--ink)", fontWeight: 600 } : undefined}
-        >
-          Intake
-        </Link>
-        <Link
-          href="/review"
-          className={isReview ? "active" : ""}
-          style={isReview ? { color: "var(--ink)", fontWeight: 600 } : undefined}
-        >
-          Review Queue <span className="nav-count">{queueCount}</span>
-        </Link>
-        <Link
-          href="/login"
+          href={isAuthenticated ? homeForRole(user?.role) : "/login"}
           className={isLogin ? "active" : ""}
-          style={isLogin ? { color: "var(--ink)", fontWeight: 600 } : undefined}
         >
-          {userEmail ? "Account" : "Sign In"}
+          {isAuthenticated ? "Open Workspace" : "Sign In"}
         </Link>
       </nav>
-      <Link
-        href="/login"
-        className="session"
-        style={{ textDecoration: "none" }}
-        title="View session credentials"
-      >
-        <i /> {userEmail ? userEmail.split("@")[0] : "Session Active"}
-      </Link>
+      <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+        {isAuthenticated && <NotificationCenter align="right" />}
+        <Link
+          href={isAuthenticated ? homeForRole(user?.role) : "/login"}
+          className="session"
+          style={{ textDecoration: "none" }}
+          title={isAuthenticated ? `Active in ${activeOrgId || user?.organization_id}` : "Sign in to workspace"}
+        >
+          <i style={isAuthenticated ? { background: "var(--success)" } : undefined} />
+          {isAuthenticated && displayName ? displayName : "Sign In"}
+        </Link>
+      </div>
     </header>
   );
 }
@@ -85,9 +53,12 @@ export function Header({ queueCount = 4 }: HeaderProps) {
 export function Footer() {
   return (
     <footer>
-      <span>KAGAZ DOCUMENT INTELLIGENCE</span>
-      <span>Private workspace · Encrypted at rest</span>
-      <code>SESSION 7F-8823</code>
+      <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+        <span style={{ fontWeight: 600, color: "var(--ink)" }}>KAGAZ</span>
+        <span>· Archival Document Intelligence &amp; Governance</span>
+      </div>
+      <span>Private Enclave · End-to-End Cryptographic Audit Ledger</span>
+      <code>VERIFIED BUILD 2.4.0</code>
     </footer>
   );
 }

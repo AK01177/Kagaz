@@ -10,13 +10,14 @@ from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from api.auth import create_access_token
+from tests.auth_helpers import create_access_token, install_fake_supabase
 from app.db.base import Base
 from app.db.session import get_db
 from app.models.document import Document, DocumentStatus
 from app.models.extraction import Extraction
 from app.models.membership import Membership, MembershipRole
 from app.models.organization import Organization
+from app.models.policy import Policy
 from app.models.policy_validation import PolicyValidationFinding, PolicyValidationRun
 from app.models.user import User
 from app.models.validation import ValidationResult
@@ -54,6 +55,11 @@ def db_session() -> Iterator[Session]:
     finally:
         session.close()
         Base.metadata.drop_all(engine)
+
+
+@pytest.fixture(autouse=True)
+def _fake_supabase(monkeypatch: pytest.MonkeyPatch, db_session: Session) -> None:
+    install_fake_supabase(monkeypatch, db_session)
 
 
 @pytest.fixture()
@@ -218,14 +224,9 @@ class TestPermittedQueues:
         assert res_mine.status_code == 200
         assert {item["document_id"] for item in res_mine.json()["items"]} == {assigned_to_rev1.id}
 
-        # Org Admin sees all Org A review queue items, never Org B
+        # Org admins manage people and policies; they have no review queue
         res_adm = client.get("/api/documents/workflow/review-queue", headers=adm_hdr)
-        assert res_adm.status_code == 200
-        assert {item["document_id"] for item in res_adm.json()["items"]} == {
-            assigned_to_rev1.id,
-            unassigned_submitted.id,
-            assigned_to_rev2.id,
-        }
+        assert res_adm.status_code == 403
 
     def test_approval_queue_filters_for_permitted_approvers(
         self, client: TestClient, db_session: Session
@@ -297,6 +298,10 @@ class TestReviewEvidenceAndComments:
                 evidence=[{"source": "expense-policy.pdf", "reference": "Section 4"}],
             )
         )
+        db_session.add(Policy(
+            id="pol_1", organization_id=actors["org_a"], name="Expense Policy", domain="financial",
+            content="Invoices above $500 require secondary approval.", is_active=True,
+        ))
         run = PolicyValidationRun(
             document_id=doc.id,
             organization_id=actors["org_a"],
@@ -478,12 +483,12 @@ class TestFinalDecisionsAndAuditEvents:
         assert req_changes.json()["audit_event"]["event_type"] == "CHANGES_REQUESTED"
         assert req_changes.json()["audit_event"]["decision"] == "CHANGES_REQUESTED"
 
-        # Separate IN_REVIEW document rejected by approver with reason -> creates DOCUMENT_REJECTED audit event
+        # Separate PENDING_APPROVAL document rejected by approver with reason -> creates DOCUMENT_REJECTED audit event
         doc_reject = _create_doc(
             db_session,
             actors["org_a"],
             actors["submitter"],
-            status=DocumentStatus.IN_REVIEW,
+            status=DocumentStatus.PENDING_APPROVAL,
             assigned_reviewer_id=actors["rev_1"],
         )
         rej_res = client.post(

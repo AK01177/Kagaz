@@ -1,34 +1,88 @@
+"use client";
+
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { Header, Footer } from "./Header";
+import { useAuth } from "./context/AuthContext";
+import { formatDate } from "./classification";
+import { Icon } from "./components/AppShell";
+
+interface RecentFile {
+  id: string;
+  name: string;
+  date: string;
+  category: string;
+}
 
 export default function HomePage() {
+  const { isAuthenticated, fetchWithAuth } = useAuth();
+  const [recentFiles, setRecentFiles] = useState<RecentFile[]>([]);
+  const [loadingFiles, setLoadingFiles] = useState(false);
+
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    let isMounted = true;
+    async function fetchRecent() {
+      setLoadingFiles(true);
+      try {
+        const res = await fetchWithAuth("/api/documents");
+        if (res.ok) {
+          const data = await res.json().catch(() => null);
+          const list = Array.isArray(data) ? data : data?.documents || [];
+          if (isMounted) {
+            setRecentFiles(
+              list.slice(0, 5).map((d: { id?: string; document_id?: string; filename?: string; name?: string; created_at?: string; category?: string; document_type?: string }) => ({
+                id: d.document_id || d.id || "",
+                name: d.filename || d.name || "Untitled File",
+                date: d.created_at ? formatDate(d.created_at) : "Recently added",
+                category: d.category || d.document_type || "Classified Document",
+              }))
+            );
+          }
+        }
+      } catch {
+        // Honest fallback - empty state
+      } finally {
+        if (isMounted) setLoadingFiles(false);
+      }
+    }
+    fetchRecent();
+    return () => {
+      isMounted = false;
+    };
+  }, [isAuthenticated, fetchWithAuth]);
+
   return (
     <>
       <Header />
       <main className="page">
         {/* Hero Section */}
         <div className="landing-hero">
-          <div className="section-mark">§ 00 · ARCHIVAL DOCUMENT INTELLIGENCE</div>
+          <div className="section-mark">
+            <Icon name="shield" size={13} /> § 00 · ARCHIVAL DOCUMENT INTELLIGENCE
+          </div>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", flexWrap: "wrap", gap: "24px", marginTop: "24px" }}>
             <div>
               <h1>
-                From unstructured files to <em>certified certainty.</em>
+                From unstructured files to <em>clearer workflows.</em>
               </h1>
               <p>
-                Kagaz transforms incoming documents into classified, policy-cleared, and permanently audited records through neural layout intelligence and accredited human judgment.
+                Kagaz ingests corporate filings, extracts key-value schemas, classifies genres via deterministic AI, and powers automated policy governance loops.
               </p>
             </div>
-            <div className="spec">SPEC: PDF · PNG · JPG · JPEG · TAXONOMY V2.4 · 10 MB CEILING</div>
+            <div className="spec">
+              SPEC: PDF · PNG · JPG · JPEG · TAXONOMY V2.4 · 10 MB CEILING
+            </div>
           </div>
 
-          <div className="cta-row" style={{ marginTop: "12px" }}>
-            <Link href="/documents" className="button" style={{ textDecoration: "none", padding: "14px 24px", fontSize: "13px" }}>
-              Deposit File into Intake ↥
+          <div className="cta-row" style={{ marginTop: "24px" }}>
+            <Link href="/workspace/documents" className="button primary" style={{ textDecoration: "none", padding: "12px 24px", fontSize: "13px" }}>
+              <Icon name="inbox" size={15} /> Deposit File into Intake
             </Link>
-            <Link href="/review" className="button secondary" style={{ textDecoration: "none", padding: "14px 22px", fontSize: "13px" }}>
-              Open Human Verification Queue →
+            <Link href="/workspace/review" className="button secondary" style={{ textDecoration: "none", padding: "12px 20px", fontSize: "13px" }}>
+              <Icon name="stamp" size={15} /> Open Verification Desk →
             </Link>
-            <Link href="/login" className="button secondary" style={{ textDecoration: "none", padding: "14px 18px", fontSize: "13px" }}>
+            <Link href="/login" className="button ghost" style={{ textDecoration: "none", padding: "12px 18px", fontSize: "13px" }}>
               Sign In to Workspace
             </Link>
           </div>
@@ -40,24 +94,24 @@ export default function HomePage() {
             <span className="feature-num">01 · INGESTION &amp; EXTRACTION</span>
             <h3>Strict File Intake</h3>
             <p>
-              Byte-level PDF verification, SHA-256 fingerprinting, layout analysis, and optical text extraction. Every document is anchored to an encrypted enterprise scope.
+              PDF and high-resolution scans are verified and cached within your organization&apos;s enclave. Robust dual-engine pipeline extracts native digital text and runs local OCR for scanned imagery.
             </p>
-            <div style={{ marginTop: "20px" }}>
-              <Link href="/documents" style={{ color: "var(--sage)", fontSize: "12px", textDecoration: "none", fontWeight: 500 }}>
+            <div style={{ marginTop: "24px" }}>
+              <Link href="/workspace/documents" style={{ color: "var(--brand)", fontSize: "12px", textDecoration: "none", fontWeight: 600, display: "inline-flex", alignItems: "center", gap: "5px" }}>
                 Test Intake Dropzone →
               </Link>
             </div>
           </div>
 
           <div className="feature-card">
-            <span className="feature-num">02 · NEURAL CLASSIFICATION</span>
-            <h3>Deterministic Taxonomy</h3>
+            <span className="feature-num">02 · DETERMINISTIC TAXONOMY</span>
+            <h3>AI Multi-Genre Classifier</h3>
             <p>
-              Automated classification into commercial invoices, legal contracts, HR records, academic transcripts, and financial filings with real-time confidence scores.
+              Classifies commercial invoices, legal contracts, HR records, academic credentials, and regulatory filings with confidence scores and automated routing queues.
             </p>
-            <div style={{ marginTop: "20px" }}>
-              <Link href="/documents/doc_demo_8823f9" style={{ color: "var(--sage)", fontSize: "12px", textDecoration: "none", fontWeight: 500 }}>
-                Inspect Demo File Result →
+            <div style={{ marginTop: "24px" }}>
+              <Link href="/workspace/documents" style={{ color: "var(--brand)", fontSize: "12px", textDecoration: "none", fontWeight: 600, display: "inline-flex", alignItems: "center", gap: "5px" }}>
+                Open File Repository →
               </Link>
             </div>
           </div>
@@ -66,11 +120,11 @@ export default function HomePage() {
             <span className="feature-num">03 · HUMAN VERIFICATION</span>
             <h3>Reviewer Override Desk</h3>
             <p>
-              Low-confidence files are flagged with wax-seal alerts. Certified reviewers examine simulated scan excerpts, override categories, and stamp files with permanent audit trails.
+              Flagged, low-confidence, or policy-violating documents route to human reviewers. Corrections, rationale notes, and certified decisions are logged into an immutable audit trail.
             </p>
-            <div style={{ marginTop: "20px" }}>
-              <Link href="/review" style={{ color: "var(--sage)", fontSize: "12px", textDecoration: "none", fontWeight: 500 }}>
-                Launch Review Ledger →
+            <div style={{ marginTop: "24px" }}>
+              <Link href="/workspace/review" style={{ color: "var(--brand)", fontSize: "12px", textDecoration: "none", fontWeight: 600, display: "inline-flex", alignItems: "center", gap: "5px" }}>
+                Launch Verification Desk →
               </Link>
             </div>
           </div>
@@ -85,13 +139,13 @@ export default function HomePage() {
         </section>
 
         {/* Live Workspace Ledger Sample */}
-        <section className="ledger-section" style={{ marginTop: "40px" }}>
+        <section className="ledger-section">
           <div className="section-heading">
             <div>
               <span>ACTIVE ARCHIVAL LEDGER</span>
               <h2>Recent Workspace Files</h2>
             </div>
-            <Link href="/documents">Enter full workspace →</Link>
+            <Link href="/workspace/documents">Enter full workspace →</Link>
           </div>
 
           <div className="table">
@@ -103,48 +157,49 @@ export default function HomePage() {
               <span style={{ textAlign: "right" }}>Action</span>
             </div>
 
-            <Link href="/documents/doc_demo_8823f9" className="tr">
-              <span className="file-name">
-                <b>01</b>commercial_invoice_september.pdf
-              </span>
-              <code>doc_demo_8823f9</code>
-              <code>24 Sep 2024 · 14:32</code>
-              <span>Commercial Invoice</span>
-              <span className="inspect">Inspect File →</span>
-            </Link>
-
-            <Link href="/documents/doc_62ad119c" className="tr">
-              <span className="file-name">
-                <b>02</b>vendor_master_agreement.pdf
-              </span>
-              <code>doc_62ad119c</code>
-              <code>23 Sep 2024 · 09:18</code>
-              <span>Legal Contract</span>
-              <span className="inspect">Inspect File →</span>
-            </Link>
-
-            <Link href="/review?id=doc_qr_0184f" className="tr">
-              <span className="file-name">
-                <b>03</b>travel_expense_aug.pdf
-              </span>
-              <code>doc_qr_0184f</code>
-              <code>Today · 09:42</code>
-              <span style={{ color: "var(--red)" }}>Financial (Needs Review)</span>
-              <span className="inspect" style={{ color: "var(--red)" }}>Verify Now →</span>
-            </Link>
+            {loadingFiles ? (
+              <div style={{ padding: "36px 20px", textAlign: "center", color: "var(--muted)" }}>
+                Loading recent files...
+              </div>
+            ) : recentFiles.length === 0 ? (
+              <div style={{ padding: "48px 20px", textAlign: "center", color: "var(--muted)" }}>
+                <p style={{ margin: "0 0 6px", fontSize: "14px", fontWeight: 600, color: "var(--ink)" }}>No files deposited in this workspace yet.</p>
+                <small style={{ fontSize: "12px", color: "var(--muted)" }}>Deposit a file in the Intake dropzone to begin extraction and classification.</small>
+              </div>
+            ) : (
+              recentFiles.map((file, idx) => (
+                <Link key={file.id} href={`/workspace/documents/${file.id}`} className="tr">
+                  <span className="file-name">
+                    <b>{String(idx + 1).padStart(2, "0")}</b> {file.name}
+                  </span>
+                  <code>{file.id}</code>
+                  <span style={{ color: "var(--secondary)", fontSize: "12px" }}>{file.date}</span>
+                  <span style={{ fontWeight: 500, color: "var(--ink)" }}>{file.category}</span>
+                  <span className="inspect">Inspect File →</span>
+                </Link>
+              ))
+            )}
           </div>
         </section>
 
         {/* Call to action card */}
-        <div style={{ marginTop: "64px", padding: "40px", background: "var(--paper)", border: "1px solid var(--line-dark)", textAlign: "center" }}>
-          <h2 style={{ font: "400 34px 'Newsreader', serif", color: "var(--ink)", marginBottom: "12px" }}>
-            Ready to index enterprise files?
+        <div style={{
+          marginTop: "64px",
+          padding: "48px 36px",
+          background: "linear-gradient(135deg, rgba(79, 70, 229, 0.04) 0%, rgba(14, 165, 233, 0.04) 100%), #FFFFFF",
+          border: "1px solid var(--brand-border)",
+          textAlign: "center",
+          borderRadius: "14px",
+          boxShadow: "var(--shadow-sm)"
+        }}>
+          <h2 style={{ font: "600 30px 'Newsreader', Georgia, serif", color: "var(--ink)", marginBottom: "10px" }}>
+            Ready to index enterprise documents?
           </h2>
-          <p style={{ color: "var(--muted)", maxWidth: "540px", margin: "0 auto 24px", fontSize: "14px" }}>
+          <p style={{ color: "var(--secondary)", maxWidth: "560px", margin: "0 auto 24px", fontSize: "14px", lineHeight: 1.6 }}>
             Experience document intake, confidence-based routing, and reviewer verification in action.
           </p>
           <div style={{ display: "flex", gap: "12px", justifyContent: "center", flexWrap: "wrap" }}>
-            <Link href="/documents" className="button" style={{ textDecoration: "none", padding: "12px 22px" }}>
+            <Link href="/workspace/documents" className="button primary" style={{ textDecoration: "none", padding: "12px 24px" }}>
               Start Document Intake →
             </Link>
             <Link href="/login" className="button secondary" style={{ textDecoration: "none", padding: "12px 20px" }}>

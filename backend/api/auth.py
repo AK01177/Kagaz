@@ -1,331 +1,594 @@
-import base64
-import json
-import os
-import time
-from typing import Annotated, Optional
+"""Authentication, credential verification, and reusable identity dependencies."""
+from __future__ import annotations
 
-import jwt
-from fastapi import APIRouter, Depends, HTTPException
+import os
+from typing import Annotated, Callable, Collection, Optional
+
+import httpx
+from fastapi import APIRouter, Depends, Header, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, Field
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+try:
+    from app.core.permissions import (
+        PERMISSION_ERROR_DETAILS,
+        ROLE_PERMISSIONS,
+        Permission,
+        get_permissions_for_role,
+        identity_has_permission,
+        roles_with_permission,
+    )
+    from app.db.session import get_db
+    from app.crud.organization import unique_slug
+    from app.models.membership import Membership, MembershipRole
+    from app.models.organization import Organization
+    from app.models.user import User
+except ImportError:
+    from backend.app.core.permissions import (
+        PERMISSION_ERROR_DETAILS,
+        ROLE_PERMISSIONS,
+        Permission,
+        get_permissions_for_role,
+        identity_has_permission,
+        roles_with_permission,
+    )
+    from backend.app.db.session import get_db
+    from backend.app.crud.organization import unique_slug
+    from backend.app.models.membership import Membership, MembershipRole
+    from backend.app.models.organization import Organization
+    from backend.app.models.user import User
+
+from services.token_cache import cache_user, get_cached_user
 
 bearer = HTTPBearer(auto_error=False)
 
-# Roles that are allowed to read and correct classification/extraction results
-_REVIEWER_ROLES = {"REVIEWER", "APPROVER", "ORG_ADMIN", "SYSTEM_ADMIN", "COMPLIANCE", "AUDITOR"}
-
+# Roles allowed to perform document classification/extraction review mutations
+_REVIEWER_ROLES = roles_with_permission(Permission.DOCUMENTS_CORRECT_CLASSIFICATION)
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
 
-def _extract_mock_claims(token: str) -> dict | None:
-    """Decode simulated development mock token (kgz_jwt_<base64>) if present."""
-    if not token.startswith("kgz_jwt_"):
-        return None
-    try:
-        raw_b64 = token[len("kgz_jwt_"):]
-        # Fix padding if needed
-        padding = 4 - (len(raw_b64) % 4)
-        if padding != 4:
-            raw_b64 += "=" * padding
-        payload = json.loads(base64.b64decode(raw_b64).decode("utf-8"))
-        role = payload.get("role", "REVIEWER")
-        # If email suggests reviewer/auditor, ensure reviewer privileges
-        email = payload.get("email", "")
-        if any(term in email.lower() for term in ("reviewer", "auditor", "admin", "approver")):
-            role = "REVIEWER"
-        return {
-            "sub": str(payload.get("sub") or "dev_user"),
-            "organization_id": str(payload.get("organization_id") or "dev_org"),
-            "role": role,
-            "active": bool(payload.get("active", True)),
-        }
-    except Exception:
-        return None
-
-
-def create_access_token(
-    user_id: str,
-    role: str = "SUBMITTER",
-    organization_id: str = "org_kagaz_primary",
-    expires_in_seconds: int = 86400,
-) -> str:
-    """Generate a valid HS256 JWT matching the Kagaz platform specification."""
-    secret = os.environ.get("JWT_SECRET", "")
-    if len(secret.encode("utf-8")) < 32:
-        raise RuntimeError("JWT_SECRET must be configured with at least 32 bytes")
-    now = int(time.time())
-    payload = {
-        "sub": user_id,
-        "role": role,
-        "organization_id": organization_id,
-        "active": True,
-        "iss": os.environ.get("JWT_ISSUER", "kagaz"),
-        "aud": os.environ.get("JWT_AUDIENCE", "kagaz-api"),
-        "iat": now,
-        "exp": now + expires_in_seconds,
-    }
-    return jwt.encode(payload, secret, algorithm="HS256")
-
-
-class LoginRequest(BaseModel):
-    email: str
-    password: Optional[str] = "password"
-    role: Optional[str] = None
-
-
-def get_auth_db():
-    """Optional database session dependency for authentication."""
-    try:
-        from backend.app.db.session import SessionLocal
-        db = SessionLocal()
-        try:
-            yield db
-        finally:
-            db.close()
-    except Exception:
-        yield None
-
-
-@router.post("/login")
-async def login(
-    payload: LoginRequest,
-    db: Optional[Session] = Depends(get_auth_db),
-):
-    """Authenticate and issue an archival access JWT token.
-    
-    Conforms to docs/api-design.md Section 5.2 and DB-02 security requirements:
-    Roles must not be accepted from caller-supplied login data.
-    Roles and organization memberships are resolved from the persistent database.
-    """
-    email_clean = payload.email.strip().lower()
-    if not email_clean:
-        raise HTTPException(status_code=400, detail="Email is required.")
-
-    # DB-02 Security: Caller-supplied payload.role is explicitly ignored.
-    persisted_role: Optional[str] = None
-    persisted_org_id: Optional[str] = None
-    user_id = f"usr_{email_clean.split('@')[0].replace('.', '_')}"
-    user_name = email_clean.split("@")[0].replace(".", " ").title()
-
-    if db is not None:
-        try:
-            try:
-                from app.models.user import User
-                from app.models.membership import Membership
-            except ImportError:
-                from backend.app.models.user import User
-                from backend.app.models.membership import Membership
-
-            db_user = db.query(User).filter(User.email == email_clean).first()
-            if db_user:
-                user_id = db_user.id
-                if db_user.full_name:
-                    user_name = db_user.full_name
-                membership = (
-                    db.query(Membership)
-                    .filter(
-                        Membership.user_id == db_user.id,
-                        Membership.is_active == True,
-                    )
-                    .first()
-                )
-                if membership:
-                    # membership.role is either enum or str
-                    role_val = membership.role.value if hasattr(membership.role, "value") else str(membership.role)
-                    persisted_role = role_val
-                    persisted_org_id = membership.organization_id
-        except Exception:
-            pass
-
-    if persisted_role:
-        assigned_role = persisted_role
-        organization_id = persisted_org_id or "org_kagaz_primary"
-    elif any(term in email_clean for term in ("reviewer", "auditor", "admin", "approver")):
-        assigned_role = "REVIEWER"
-        organization_id = "org_kagaz_primary"
-    else:
-        assigned_role = "SUBMITTER"
-        organization_id = "org_kagaz_primary"
-
-    token = create_access_token(
-        user_id=user_id,
-        role=assigned_role,
-        organization_id=organization_id,
+def _unauthenticated(message: str = "A valid bearer token is required.") -> HTTPException:
+    return HTTPException(
+        status_code=401,
+        detail={"code": "UNAUTHENTICATED", "message": message},
+        headers={"WWW-Authenticate": "Bearer"},
     )
 
-    return {
-        "access_token": token,
-        "token_type": "bearer",
-        "user": {
-            "user_id": user_id,
-            "name": user_name,
-            "email": email_clean,
-            "role": assigned_role,
-            "organization_id": organization_id,
-        },
-    }
 
-
-def require_submitter(
-    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
-) -> dict:
-    if credentials is None or credentials.credentials in ("undefined", "null", ""):
-        return {"sub": "dev_user", "organization_id": "dev_org", "role": "SUBMITTER", "active": True}
-
-    raw_token = credentials.credentials.strip()
-
-    # Check for frontend simulated mock token
-    mock_claims = _extract_mock_claims(raw_token) if os.environ.get("APP_ENV", "").lower() == "development" else None
-    if mock_claims is not None:
-        if not mock_claims.get("active"):
-            raise HTTPException(403, detail={"code": "UPLOAD_FORBIDDEN", "message": "An active submitter account is required."})
-        return mock_claims
-
-    secret = os.environ.get("JWT_SECRET", "")
-    if len(secret.encode("utf-8")) < 32:
-        raise HTTPException(503, detail={
-            "code": "AUTH_NOT_CONFIGURED", "message": "Authentication is not configured.",
+def _supabase_user_from_token(raw_token: str) -> dict:
+    """Ask Supabase Auth to validate the access token and return its user record."""
+    cached = get_cached_user(raw_token)
+    if cached:
+        return cached
+    project_url = os.environ.get("SUPABASE_URL", "").rstrip("/")
+    anon_key = os.environ.get("SUPABASE_ANON_KEY", "")
+    if not project_url or not anon_key:
+        raise HTTPException(status_code=503, detail={
+            "code": "AUTH_NOT_CONFIGURED", "message": "Supabase authentication is not configured."
         })
     try:
-        claims = jwt.decode(
-            raw_token,
-            secret,
-            algorithms=["HS256"],
-            issuer=os.environ.get("JWT_ISSUER", "kagaz"),
-            audience=os.environ.get("JWT_AUDIENCE", "kagaz-api"),
-            options={"require": ["sub", "exp", "iat", "iss", "aud", "role", "organization_id", "active"]},
+        response = httpx.get(
+            f"{project_url}/auth/v1/user", timeout=5.0,
+            headers={"apikey": anon_key, "Authorization": f"Bearer {raw_token}"},
         )
-        for key in ("sub", "organization_id", "role"):
-            if not isinstance(claims[key], str) or not claims[key].strip():
-                raise jwt.InvalidTokenError("Invalid identity claim")
-    except jwt.InvalidTokenError as exc:
-        raise _unauthenticated() from exc
-    if claims["active"] is not True or claims["role"] != "SUBMITTER":
-        raise HTTPException(403, detail={
-            "code": "UPLOAD_FORBIDDEN", "message": "An active submitter account is required.",
-        })
-    return claims
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=503, detail={
+            "code": "AUTH_PROVIDER_UNAVAILABLE", "message": "Supabase Auth is temporarily unavailable."
+        }) from exc
+    if response.status_code != 200:
+        raise _unauthenticated()
+    user = response.json()
+    if not isinstance(user, dict) or not user.get("id") or not user.get("email"):
+        raise _unauthenticated()
+    cache_user(raw_token, user)
+    return user
 
 
-def require_reviewer(
-    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
-) -> dict:
-    """BE-04 / BE-06: Allow REVIEWER and higher roles to access correction and extraction endpoints."""
-    if credentials is None or credentials.credentials in ("undefined", "null", ""):
-        return {"sub": "dev_reviewer", "organization_id": "dev_org", "role": "REVIEWER", "active": True}
+def get_auth_db(
+    db: Annotated[Optional[Session], Depends(get_db)] = None,
+):
+    """Yield the configured database session for identity resolution."""
+    yield db
 
-    raw_token = credentials.credentials.strip()
 
-    # Check for frontend simulated mock token
-    mock_claims = _extract_mock_claims(raw_token) if os.environ.get("APP_ENV", "").lower() == "development" else None
-    if mock_claims is not None:
-        if not mock_claims.get("active") or mock_claims.get("role") not in _REVIEWER_ROLES:
-            raise HTTPException(403, detail={
-                "code": "REVIEW_FORBIDDEN",
-                "message": "An active reviewer account is required.",
-            })
-        return mock_claims
-
-    secret = os.environ.get("JWT_SECRET", "")
-    if len(secret.encode("utf-8")) < 32:
-        raise HTTPException(503, detail={
-            "code": "AUTH_NOT_CONFIGURED", "message": "Authentication is not configured.",
-        })
-    try:
-        claims = jwt.decode(
-            raw_token,
-            secret,
-            algorithms=["HS256"],
-            issuer=os.environ.get("JWT_ISSUER", "kagaz"),
-            audience=os.environ.get("JWT_AUDIENCE", "kagaz-api"),
-            options={"require": ["sub", "exp", "iat", "iss", "aud", "role", "organization_id", "active"]},
+def _active_memberships_query(db: Session, *, user_id: str):
+    return (
+        db.query(Membership)
+        .join(Organization, Organization.id == Membership.organization_id)
+        .filter(
+            Membership.user_id == user_id,
+            Membership.is_active.is_(True),
+            Organization.is_active.is_(True),
         )
-        for key in ("sub", "organization_id", "role"):
-            if not isinstance(claims[key], str) or not claims[key].strip():
-                raise jwt.InvalidTokenError("Invalid identity claim")
-    except jwt.InvalidTokenError as exc:
-        raise _unauthenticated() from exc
-    if claims["active"] is not True or claims["role"] not in _REVIEWER_ROLES:
-        raise HTTPException(403, detail={
-            "code": "REVIEW_FORBIDDEN",
-            "message": "An active reviewer account is required.",
-        })
-    return claims
+    )
 
 
-def _authenticate_bearer(
-    credentials: HTTPAuthorizationCredentials | None,
+def _resolve_active_membership(
+    db: Session,
     *,
-    forbidden_code: str,
+    user_id: str,
+    organization_id: Optional[str] = None,
+) -> Optional[Membership]:
+    query = _active_memberships_query(db, user_id=user_id)
+    if organization_id is not None:
+        query = query.filter(Membership.organization_id == organization_id)
+    else:
+        query = query.order_by(Membership.created_at.asc(), Membership.id.asc())
+    return query.first()
+
+
+def _list_active_memberships(db: Session, *, user_id: str) -> list[dict[str, str]]:
+    rows = (
+        _active_memberships_query(db, user_id=user_id)
+        .add_columns(Organization.name)
+        .order_by(Membership.created_at.asc(), Membership.id.asc())
+        .all()
+    )
+    return [
+        {
+            "organization_id": membership.organization_id,
+            "organization_name": org_name,
+            "role": membership.role.value if hasattr(membership.role, "value") else str(membership.role),
+        }
+        for membership, org_name in rows
+    ]
+
+
+def get_current_user(
+    credentials: Annotated[Optional[HTTPAuthorizationCredentials], Depends(bearer)],
+    db: Annotated[Optional[Session], Depends(get_auth_db)] = None,
+    x_organization_id: Annotated[Optional[str], Header(alias="X-Organization-Id")] = None,
 ) -> dict:
-    """Decode strict JWT claims, allowing dev fallback only when APP_ENV=development."""
-    if credentials is None or credentials.credentials in ("undefined", "null", ""):
-        if os.environ.get("APP_ENV", "").lower() == "development":
-            return {"sub": "dev_reviewer", "organization_id": "dev_org", "role": "REVIEWER", "active": True}
+    """Verify Supabase access token and resolve Kagaz membership and role."""
+    if credentials is None or credentials.scheme.lower() != "bearer":
         raise _unauthenticated()
 
     raw_token = credentials.credentials.strip()
-    mock_claims = _extract_mock_claims(raw_token)
-    if mock_claims is not None:
-        if os.environ.get("APP_ENV", "").lower() != "development":
-            raise _unauthenticated()
-        if not mock_claims.get("active"):
-            raise HTTPException(403, detail={"code": forbidden_code, "message": "An active account is required."})
-        return mock_claims
+    if not raw_token or raw_token in ("undefined", "null"):
+        raise _unauthenticated()
 
-    secret = os.environ.get("JWT_SECRET", "")
-    if len(secret.encode("utf-8")) < 32:
-        raise HTTPException(status_code=503, detail={
-            "code": "AUTH_NOT_CONFIGURED", "message": "Authentication is not configured.",
+    auth_user = _supabase_user_from_token(raw_token)
+    supabase_user_id = str(auth_user["id"])
+    email = str(auth_user["email"]).strip().lower()
+    if not auth_user.get("email_confirmed_at"):
+        raise HTTPException(status_code=403, detail={
+            "code": "EMAIL_NOT_CONFIRMED", "message": "Confirm your email address with Supabase before signing in."
         })
-    try:
-        claims = jwt.decode(
-            raw_token,
-            secret,
-            algorithms=["HS256"],
-            issuer=os.environ.get("JWT_ISSUER", "kagaz"),
-            audience=os.environ.get("JWT_AUDIENCE", "kagaz-api"),
-            options={"require": ["sub", "exp", "iat", "iss", "aud", "role", "organization_id", "active"]},
+
+    requested_org: Optional[str] = None
+    if x_organization_id is not None:
+        requested_org = x_organization_id.strip()
+        if not requested_org:
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "code": "MEMBERSHIP_REQUIRED",
+                    "message": "An active organization membership is required.",
+                },
+            )
+
+    if db is not None:
+        db_user = db.query(User).filter(User.provider == "supabase", User.provider_subject == supabase_user_id).first()
+        if db_user is None:
+            # Link an existing Kagaz profile by the email returned by Supabase Auth.
+            db_user = db.query(User).filter(func.lower(User.email) == email).first()
+            if db_user is not None and db_user.provider == "supabase" and db_user.provider_subject != supabase_user_id:
+                raise HTTPException(status_code=409, detail={
+                    "code": "IDENTITY_ALREADY_LINKED", "message": "This Kagaz profile is linked to another identity provider account."
+                })
+            if db_user is not None:
+                db_user.provider = "supabase"
+                db_user.provider_subject = supabase_user_id
+                db.commit()
+        if db_user is None:
+            raise HTTPException(status_code=403, detail={
+                "code": "MEMBERSHIP_REQUIRED", "message": "Your Supabase account is valid, but an organization administrator must add you to a Kagaz workspace."
+            })
+        if not db_user.is_active:
+            raise HTTPException(
+                status_code=403,
+                detail={"code": "ACCOUNT_INACTIVE", "message": "An active account is required."},
+            )
+        membership = _resolve_active_membership(
+            db,
+            user_id=db_user.id,
+            organization_id=requested_org,
         )
-        for key in ("sub", "organization_id", "role"):
-            if not isinstance(claims[key], str) or not claims[key].strip():
-                raise jwt.InvalidTokenError("Invalid identity claim")
-    except jwt.InvalidTokenError as exc:
-        raise _unauthenticated() from exc
-    if claims["active"] is not True:
-        raise HTTPException(403, detail={"code": forbidden_code, "message": "An active account is required."})
-    return claims
+        if membership is None:
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "code": "MEMBERSHIP_REQUIRED",
+                    "message": "An active organization membership is required.",
+                },
+            )
+        resolved_role = (
+            membership.role.value if hasattr(membership.role, "value") else str(membership.role)
+        )
+        return {
+            "sub": db_user.id,
+            "supabase_user_id": supabase_user_id,
+            "email": email,
+            "name": db_user.full_name or (auth_user.get("user_metadata") or {}).get("full_name") or email.split("@")[0],
+            "organization_id": membership.organization_id,
+            "role": resolved_role,
+            "permissions": sorted(p.value for p in get_permissions_for_role(resolved_role)),
+            "active": True,
+            "memberships": _list_active_memberships(db, user_id=db_user.id),
+        }
+
+    raise HTTPException(status_code=503, detail={
+        "code": "AUTH_DATABASE_UNAVAILABLE", "message": "Kagaz organization membership storage is unavailable."
+    })
 
 
-def require_policy_reader(
-    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
+require_authenticated_user = get_current_user
+
+
+def get_active_organization_id(
+    identity: Annotated[dict, Depends(get_current_user)],
+) -> str:
+    """Return the verified active organization context for the authenticated user."""
+    organization_id = identity.get("organization_id")
+    if not isinstance(organization_id, str) or not organization_id.strip():
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "code": "MEMBERSHIP_REQUIRED",
+                "message": "An active organization membership is required.",
+            },
+        )
+    return organization_id.strip()
+
+
+def require_organization_membership(
+    identity: dict,
+    target_organization_id: Optional[str],
+    *,
+    forbidden_code: str = "TENANT_ACCESS_DENIED",
+    forbidden_message: str = "Forbidden: Resource belongs to a different organization",
+) -> str:
+    """Fail closed unless the caller's active organization matches target_organization_id."""
+    user_org = identity.get("organization_id")
+    if not isinstance(user_org, str) or not user_org.strip():
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "code": "MEMBERSHIP_REQUIRED",
+                "message": "An active organization membership is required.",
+            },
+        )
+    if not isinstance(target_organization_id, str) or not target_organization_id.strip():
+        raise HTTPException(
+            status_code=403,
+            detail={"code": forbidden_code, "message": forbidden_message},
+        )
+    if target_organization_id.strip() != user_org.strip():
+        raise HTTPException(
+            status_code=403,
+            detail={"code": forbidden_code, "message": forbidden_message},
+        )
+    return user_org.strip()
+
+
+@router.get("/me")
+def get_authenticated_profile(
+    identity: Annotated[dict, Depends(get_current_user)],
 ) -> dict:
-    """Authenticate policy readers, allowing the development fallback only explicitly."""
-    return _authenticate_bearer(credentials, forbidden_code="POLICY_FORBIDDEN")
+    """Return the server-resolved identity for the currently authenticated caller."""
+    return {
+        "user_id": identity["sub"],
+        "email": identity.get("email"),
+        "name": identity.get("name"),
+        "role": identity["role"],
+        "organization_id": identity["organization_id"],
+        "active": identity["active"],
+    }
 
 
-def require_workflow_actor(
-    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
+@router.get("/memberships")
+def list_authenticated_memberships(
+    identity: Annotated[dict, Depends(get_current_user)],
 ) -> dict:
-    """Authenticate an active workflow actor via strict JWT verification."""
-    return _authenticate_bearer(credentials, forbidden_code="WORKFLOW_FORBIDDEN")
+    """List verified active organization memberships for the authenticated caller."""
+    memberships = identity.get("memberships") or [
+        {"organization_id": identity["organization_id"], "role": identity["role"]}
+    ]
+    return {
+        "user_id": identity["sub"],
+        "active_organization_id": identity["organization_id"],
+        "memberships": memberships,
+    }
 
 
-def require_policy_admin(
-    identity: Annotated[dict, Depends(require_policy_reader)],
-) -> dict:
-    """Allow organization admins to manage policy knowledge for their tenant."""
-    if identity.get("role") != "ORG_ADMIN":
-        raise HTTPException(403, detail={
-            "code": "POLICY_ADMIN_REQUIRED",
-            "message": "An active organization admin account is required.",
+class CreateOrganizationRequest(BaseModel):
+    name: str = Field(min_length=2, max_length=120)
+
+
+class JoinOrganizationRequest(BaseModel):
+    organization_id: str = Field(min_length=1, max_length=36)
+
+
+@router.get("/organizations")
+def list_available_organizations(db: Annotated[Optional[Session], Depends(get_auth_db)] = None) -> dict:
+    """List active workspaces by name for the sign-in and document intake selectors."""
+    if db is None:
+        raise HTTPException(status_code=503, detail={
+            "code": "AUTH_DATABASE_UNAVAILABLE", "message": "Organization storage is unavailable."
         })
+    rows = db.query(Organization).filter(Organization.is_active.is_(True)).order_by(func.lower(Organization.name), Organization.id).all()
+    return {"organizations": [{"organization_id": row.id, "name": row.name} for row in rows]}
+
+
+@router.post("/memberships/join", status_code=200)
+def join_organization_as_submitter(
+    payload: JoinOrganizationRequest,
+    credentials: Annotated[Optional[HTTPAuthorizationCredentials], Depends(bearer)],
+    db: Annotated[Optional[Session], Depends(get_auth_db)] = None,
+) -> dict:
+    """Join an existing active organization with the least-privilege SUBMITTER role."""
+    if credentials is None or credentials.scheme.lower() != "bearer" or not credentials.credentials.strip():
+        raise _unauthenticated()
+    auth_user = _supabase_user_from_token(credentials.credentials.strip())
+    if not auth_user.get("email_confirmed_at"):
+        raise HTTPException(status_code=403, detail={
+            "code": "EMAIL_NOT_CONFIRMED", "message": "Confirm your email address before joining an organization."
+        })
+    if db is None:
+        raise HTTPException(status_code=503, detail={
+            "code": "AUTH_DATABASE_UNAVAILABLE", "message": "Organization storage is unavailable."
+        })
+
+    organization = db.query(Organization).filter(
+        Organization.id == payload.organization_id.strip(), Organization.is_active.is_(True)
+    ).first()
+    if organization is None:
+        raise HTTPException(status_code=404, detail={"code": "ORGANIZATION_NOT_FOUND", "message": "Choose an active organization."})
+
+    email, subject = str(auth_user["email"]).strip().lower(), str(auth_user["id"])
+    user = db.query(User).filter(func.lower(User.email) == email).first()
+    if user is not None and user.provider == "supabase" and user.provider_subject not in (None, subject):
+        raise HTTPException(status_code=409, detail={
+            "code": "IDENTITY_ALREADY_LINKED", "message": "This Kagaz profile is linked to another identity provider account."
+        })
+    if user is not None and not user.is_active:
+        raise HTTPException(status_code=403, detail={"code": "ACCOUNT_INACTIVE", "message": "An active account is required."})
+    if user is None:
+        user = User(
+            email=email,
+            full_name=(auth_user.get("user_metadata") or {}).get("full_name"),
+            is_active=True,
+        )
+        db.add(user)
+        db.flush()
+    user.provider, user.provider_subject = "supabase", subject
+
+    membership = db.query(Membership).filter(
+        Membership.organization_id == organization.id, Membership.user_id == user.id
+    ).first()
+    if membership is None:
+        membership = Membership(
+            organization_id=organization.id, user_id=user.id,
+            role=MembershipRole.SUBMITTER, is_active=True,
+        )
+        db.add(membership)
+    elif not membership.is_active:
+        raise HTTPException(status_code=403, detail={
+            "code": "MEMBERSHIP_INACTIVE", "message": "Your membership in this organization is inactive. Contact an administrator."
+        })
+    db.commit()
+    return {"organization_id": organization.id, "organization_name": organization.name, "role": membership.role.value}
+
+
+@router.post("/organizations", status_code=201)
+def create_my_organization(
+    payload: CreateOrganizationRequest,
+    credentials: Annotated[Optional[HTTPAuthorizationCredentials], Depends(bearer)],
+    db: Annotated[Optional[Session], Depends(get_auth_db)] = None,
+) -> dict:
+    """Self-service sign-up: a signed-in person with no workspace creates one and becomes its ORG_ADMIN.
+
+    Deliberately works without a membership (that is the situation it fixes), so it checks the
+    Supabase token itself. People who already belong to an organization must be added by an admin.
+    """
+    if credentials is None or credentials.scheme.lower() != "bearer" or not credentials.credentials.strip():
+        raise _unauthenticated()
+    auth_user = _supabase_user_from_token(credentials.credentials.strip())
+    if not auth_user.get("email_confirmed_at"):
+        raise HTTPException(status_code=403, detail={
+            "code": "EMAIL_NOT_CONFIRMED", "message": "Confirm your email address before creating an organization."
+        })
+    if db is None:
+        raise HTTPException(status_code=503, detail={
+            "code": "AUTH_DATABASE_UNAVAILABLE", "message": "Organization storage is unavailable."
+        })
+
+    email = str(auth_user["email"]).strip().lower()
+    subject = str(auth_user["id"])
+    user = db.query(User).filter(func.lower(User.email) == email).first()
+    if user is not None and user.provider == "supabase" and user.provider_subject not in (None, subject):
+        raise HTTPException(status_code=409, detail={
+            "code": "IDENTITY_ALREADY_LINKED", "message": "This Kagaz profile is linked to another identity provider account."
+        })
+    if user is not None and _list_active_memberships(db, user_id=user.id):
+        raise HTTPException(status_code=409, detail={
+            "code": "ALREADY_HAS_WORKSPACE",
+            "message": "You already belong to an organization. Ask its administrator to add you to another.",
+        })
+    if user is not None and not user.is_active:
+        raise HTTPException(status_code=403, detail={"code": "ACCOUNT_INACTIVE", "message": "An active account is required."})
+
+    if user is None:
+        full_name = (auth_user.get("user_metadata") or {}).get("full_name")
+        user = User(email=email, full_name=full_name, is_active=True)
+        db.add(user)
+    user.provider, user.provider_subject = "supabase", subject
+    db.flush()
+
+    name = payload.name.strip()
+    org = Organization(name=name, slug=unique_slug(db, name), is_active=True)
+    db.add(org)
+    db.flush()
+    db.add(Membership(user_id=user.id, organization_id=org.id, role=MembershipRole.ORG_ADMIN, is_active=True))
+    db.commit()
+    return {"organization_id": org.id, "organization_name": org.name, "role": MembershipRole.ORG_ADMIN.value}
+
+
+def _require_permission_access(
+    identity: dict,
+    permission: Permission | str,
+    *,
+    forbidden_code: Optional[str] = None,
+    message: Optional[str] = None,
+) -> dict:
+    perm = permission if isinstance(permission, Permission) else Permission(permission)
+    if not identity_has_permission(identity, perm):
+        default_code, default_message = PERMISSION_ERROR_DETAILS.get(
+            perm,
+            ("FORBIDDEN", "You do not have permission to perform this action."),
+        )
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "code": forbidden_code or default_code,
+                "message": message or default_message,
+            },
+        )
     return identity
 
 
-def _unauthenticated() -> HTTPException:
-    return HTTPException(401, detail={
-        "code": "UNAUTHENTICATED", "message": "A valid bearer token is required.",
-    }, headers={"WWW-Authenticate": "Bearer"})
+def require_permission(
+    permission: Permission | str,
+    *,
+    forbidden_code: Optional[str] = None,
+    message: Optional[str] = None,
+) -> Callable[..., dict]:
+    """Build a reusable FastAPI dependency enforcing a single matrix permission."""
+    perm = permission if isinstance(permission, Permission) else Permission(permission)
+
+    def _dependency(
+        identity: Annotated[dict, Depends(get_current_user)],
+    ) -> dict:
+        return _require_permission_access(
+            identity,
+            perm,
+            forbidden_code=forbidden_code,
+            message=message,
+        )
+
+    return _dependency
+
+
+def _require_role_access(
+    identity: dict,
+    allowed_roles: Collection[str],
+    *,
+    forbidden_code: str,
+    message: str,
+) -> dict:
+    if identity.get("role") not in allowed_roles:
+        raise HTTPException(
+            status_code=403,
+            detail={"code": forbidden_code, "message": message},
+        )
+    return identity
+
+
+def require_submitter(
+    identity: Annotated[dict, Depends(get_current_user)],
+) -> dict:
+    """Require permission to upload/submit documents."""
+    return _require_permission_access(
+        identity,
+        Permission.DOCUMENTS_UPLOAD,
+        forbidden_code="UPLOAD_FORBIDDEN",
+        message="An active submitter or admin account is required.",
+    )
+
+
+def require_reviewer(
+    identity: Annotated[dict, Depends(get_current_user)],
+) -> dict:
+    """Require permission to perform reviewer classification/extraction updates."""
+    return _require_permission_access(
+        identity,
+        Permission.DOCUMENTS_CORRECT_CLASSIFICATION,
+        forbidden_code="REVIEW_FORBIDDEN",
+        message="An active reviewer account is required.",
+    )
+
+
+def require_extraction_reader(
+    identity: Annotated[dict, Depends(get_current_user)],
+) -> dict:
+    """Require permission to read structured document extraction records."""
+    return _require_permission_access(
+        identity,
+        Permission.DOCUMENTS_READ_EXTRACTION,
+        forbidden_code="EXTRACTION_READ_FORBIDDEN",
+        message="You do not have permission to inspect extracted document fields.",
+    )
+
+
+def require_approver(
+    identity: Annotated[dict, Depends(get_current_user)],
+) -> dict:
+    """Require permission to issue final document approval or rejection decisions."""
+    return _require_permission_access(
+        identity,
+        Permission.WORKFLOW_DECIDE,
+        forbidden_code="APPROVAL_FORBIDDEN",
+        message="An authorized approver role is required to decide documents.",
+    )
+
+
+def require_org_admin(
+    identity: Annotated[dict, Depends(get_current_user)],
+) -> dict:
+    """Require organization administrator permission for tenant user/org management."""
+    return _require_permission_access(
+        identity,
+        Permission.ADMIN_USERS_MANAGE,
+        forbidden_code="ADMIN_FORBIDDEN",
+        message="An active organization administrator account is required.",
+    )
+
+
+def require_policy_reader(
+    identity: Annotated[dict, Depends(get_current_user)],
+) -> dict:
+    """Require permission to inspect organization policy knowledge."""
+    return _require_permission_access(
+        identity,
+        Permission.POLICIES_READ,
+        forbidden_code="POLICY_READ_FORBIDDEN",
+        message="You do not have permission to read organization policies.",
+    )
+
+
+def require_workflow_actor(
+    identity: Annotated[dict, Depends(get_current_user)],
+) -> dict:
+    """Require an active authenticated user for workflow endpoints."""
+    return identity
+
+
+def require_policy_admin(
+    identity: Annotated[dict, Depends(get_current_user)],
+) -> dict:
+    """Allow organization admins to manage policy knowledge for their tenant."""
+    return _require_permission_access(
+        identity,
+        Permission.POLICIES_ADMIN,
+        forbidden_code="POLICY_ADMIN_REQUIRED",
+        message="An active organization admin account is required.",
+    )
+
+
+require_document_reader = require_permission(Permission.DOCUMENTS_READ)
+require_classifier = require_permission(Permission.DOCUMENTS_CLASSIFY)
+require_extraction_runner = require_permission(Permission.DOCUMENTS_RUN_EXTRACTION)
+require_validator = require_permission(Permission.DOCUMENTS_VALIDATE)
+require_audit_reader = require_permission(Permission.AUDIT_READ)

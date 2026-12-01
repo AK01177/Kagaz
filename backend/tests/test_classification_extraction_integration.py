@@ -105,14 +105,19 @@ def test_env(tmp_path, monkeypatch):
     submitter_headers = {"Authorization": f"Bearer {_make_token(role='SUBMITTER')}"}
     reviewer_headers = {"Authorization": f"Bearer {_make_token(role='REVIEWER')}"}
 
-    with TestClient(app) as client:
-        yield {
-            "client": client,
-            "tmp_path": tmp_path,
-            "submitter_headers": submitter_headers,
-            "reviewer_headers": reviewer_headers,
-            "storage": DocumentStorage(base_dir=tmp_path),
-        }
+    from app.db.session import get_db
+    app.dependency_overrides[get_db] = lambda: None
+    try:
+        with TestClient(app) as client:
+            yield {
+                "client": client,
+                "tmp_path": tmp_path,
+                "submitter_headers": submitter_headers,
+                "reviewer_headers": reviewer_headers,
+                "storage": DocumentStorage(base_dir=tmp_path),
+            }
+    finally:
+        app.dependency_overrides.pop(get_db, None)
 
 
 # ---------------------------------------------------------------------------
@@ -488,7 +493,7 @@ def test_08_structured_extraction_failure_does_not_falsely_indicate_success(test
 def test_09_persistence_failure_does_not_report_false_success(tmp_path, monkeypatch):
     """
     Test 9: Simulate database persistence failure.
-    Verify the application rolls back or does not report EXTRACTED status.
+    Verify the upload fails and leaves nothing behind.
     """
     mock_invoice = InvoiceExtraction(
         invoice_number=ExtractedField.present("INV-PERSIST-99", confidence=0.95),
@@ -512,16 +517,12 @@ def test_09_persistence_failure_does_not_report_false_success(tmp_path, monkeypa
 
     # Fake db session that fails persistence
     fake_db = MagicMock()
-    fake_db.query.side_effect = Exception("DB connection dropped")
+    fake_db.commit.side_effect = Exception("DB connection dropped")
 
-    res = upload_module.save_upload(file, storage, user, db=fake_db)
-    # The failure prevents status from becoming EXTRACTED
-    assert res["status"] == "CLASSIFIED"
-
-    # Stored metadata also does not claim EXTRACTED
-    meta = json.loads((tmp_path / "metadata" / f"{res['document_id']}.json").read_text(encoding="utf-8"))
-    assert meta["status"] == "CLASSIFIED"
-    assert "extracted_fields" not in meta
+    with pytest.raises(upload_module.UploadError) as failure:
+        upload_module.save_upload(file, storage, user, db=fake_db)
+    assert failure.value.code == "PERSISTENCE_FAILURE"
+    assert [path for path in tmp_path.rglob("*") if path.is_file()] == []
 
 
 # ---------------------------------------------------------------------------
@@ -683,3 +684,6 @@ def test_12_database_persistence_integration():
         db.close()
         Base.metadata.drop_all(eng)
 
+
+
+pytestmark = pytest.mark.usefixtures("stateless_identity")

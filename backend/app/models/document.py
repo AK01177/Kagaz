@@ -13,6 +13,7 @@ from sqlalchemy import (
     Enum,
     Float,
     Integer,
+    JSON,
     String,
     Text,
 )
@@ -80,7 +81,7 @@ class Document(Base):
     file_type = Column(String, nullable=False)   # e.g. "application/pdf", "image/png"
     file_size = Column(Integer, nullable=False)   # bytes
 
-    # Storage location (S3 key/path — not the file itself)
+    # Storage location for the uploaded file (currently a local filesystem path).
     storage_path = Column(String, nullable=False)
 
     # Lifecycle & assignment
@@ -97,6 +98,9 @@ class Document(Base):
     # Populated once classification runs (BE-04) — nullable until then
     classification = Column(String, nullable=True)            # e.g. "invoice", "transcript"
     classification_confidence = Column(Float, nullable=True)  # 0.0–1.0
+
+    # Processing results (extracted fields, validation, ...). Replaces the local metadata JSON file.
+    metadata_json = Column(JSON, nullable=True)
 
     # Relationships
     extractions = relationship(
