@@ -17,6 +17,7 @@ from app.models.document import Document, DocumentStatus
 from app.models.extraction import Extraction
 from app.models.membership import Membership, MembershipRole
 from app.models.organization import Organization
+from app.models.policy import Policy
 from app.models.policy_validation import PolicyValidationFinding, PolicyValidationRun
 from app.models.user import User
 from app.models.validation import ValidationResult
@@ -297,6 +298,10 @@ class TestReviewEvidenceAndComments:
                 evidence=[{"source": "expense-policy.pdf", "reference": "Section 4"}],
             )
         )
+        db_session.add(Policy(
+            id="pol_1", organization_id=actors["org_a"], name="Expense Policy", domain="financial",
+            content="Invoices above $500 require secondary approval.", is_active=True,
+        ))
         run = PolicyValidationRun(
             document_id=doc.id,
             organization_id=actors["org_a"],
@@ -478,12 +483,12 @@ class TestFinalDecisionsAndAuditEvents:
         assert req_changes.json()["audit_event"]["event_type"] == "CHANGES_REQUESTED"
         assert req_changes.json()["audit_event"]["decision"] == "CHANGES_REQUESTED"
 
-        # Separate IN_REVIEW document rejected by approver with reason -> creates DOCUMENT_REJECTED audit event
+        # Separate PENDING_APPROVAL document rejected by approver with reason -> creates DOCUMENT_REJECTED audit event
         doc_reject = _create_doc(
             db_session,
             actors["org_a"],
             actors["submitter"],
-            status=DocumentStatus.IN_REVIEW,
+            status=DocumentStatus.PENDING_APPROVAL,
             assigned_reviewer_id=actors["rev_1"],
         )
         rej_res = client.post(

@@ -105,8 +105,7 @@ async def list_documents(
     elif role == "APPROVER":
         query = query.filter(or_(
             Document.assigned_approver_id == actor_id,
-            (Document.assigned_approver_id.is_(None))
-            & (Document.status.in_([DocumentStatus.IN_REVIEW, DocumentStatus.PENDING_APPROVAL])),
+            (Document.assigned_approver_id.is_(None)) & (Document.status == DocumentStatus.PENDING_APPROVAL),
         ))
 
     documents = query.order_by(Document.upload_timestamp.desc()).limit(limit).all()

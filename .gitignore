@@ -61,5 +61,5 @@ Thumbs.db
 scratch/
 
 # Local file storage and Docker secrets
-storage/
+/storage/
 .env.docker

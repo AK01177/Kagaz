@@ -9,7 +9,7 @@ import { apiError } from "../../lib/api";
 
 
 interface ApprovalQueueItem {
-  id: string;
+  document_id: string;
   organization_id: string;
   uploaded_by: string;
   filename: string;
@@ -17,8 +17,8 @@ interface ApprovalQueueItem {
   file_size?: number;
   status: string;
   classification?: string;
-  confidence?: number;
-  uploaded_at: string;
+  classification_confidence?: number;
+  upload_timestamp: string;
   assigned_reviewer_id?: string | null;
   assigned_approver_id?: string | null;
 }
@@ -235,10 +235,10 @@ function ApprovalsContent() {
               </div>
 
               {items.map((item) => {
-                const confPercent = item.confidence ? `${Math.round(item.confidence * 100)}%` : "Verified";
+                const confPercent = item.classification_confidence != null ? `${Math.round(item.classification_confidence * 100)}%` : "—";
                 return (
                   <div
-                    key={item.id}
+                    key={item.document_id}
                     className="lib-row"
                     style={{ gridTemplateColumns: "2fr 1fr 1fr 1.5fr 1.5fr", cursor: "default" }}
                   >
@@ -248,13 +248,13 @@ function ApprovalsContent() {
                       </span>
                       <div>
                         <Link
-                          href={`/workspace/documents/${item.id}`}
+                          href={`/workspace/documents/${item.document_id}`}
                           style={{ color: "var(--ink)", textDecoration: "none", fontWeight: 500 }}
                         >
                           {item.filename}
                         </Link>
                         <small style={{ display: "block", color: "var(--muted)", fontSize: "10px" }}>
-                          ID: <code>{item.id}</code> · {new Date(item.uploaded_at).toLocaleDateString()}
+                          ID: <code>{item.document_id}</code> · {new Date(item.upload_timestamp).toLocaleDateString()}
                         </small>
                       </div>
                     </span>
@@ -273,13 +273,13 @@ function ApprovalsContent() {
                       <Button
                         variant="primary"
                         icon="check"
-                        onClick={() => openDecisionModal(item.id, "approve")}
+                        onClick={() => openDecisionModal(item.document_id, "approve")}
                       >
                         Approve
                       </Button>
                       <Button
                         variant="secondary"
-                        onClick={() => openDecisionModal(item.id, "reject")}
+                        onClick={() => openDecisionModal(item.document_id, "reject")}
                       >
                         Reject
                       </Button>

@@ -21,10 +21,16 @@ from app.api.routes.workflow import audit_router, router as workflow_router
 
 load_dotenv()
 
+# The interactive API docs list every route, so they are off unless switched on (for local development).
+_show_docs = os.getenv("ENABLE_API_DOCS", "").strip().lower() == "true"
+
 app = FastAPI(
     title="Kagaz API",
     description="Backend API for the Kagaz AI Document Workflow System",
-    version="1.0.0"
+    version="1.0.0",
+    docs_url="/docs" if _show_docs else None,
+    redoc_url="/redoc" if _show_docs else None,
+    openapi_url="/openapi.json" if _show_docs else None,
 )
 
 

@@ -24,6 +24,7 @@ from app.schemas.admin import (
 )
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
+_ADMIN_MEMBERSHIP_ROLES = (MembershipRole.ORG_ADMIN, MembershipRole.SYSTEM_ADMIN)
 
 
 def _require_db(db: Optional[Session]) -> Session:
@@ -180,6 +181,39 @@ def update_organization_member(
         )
 
     membership, user = row
+    if membership.role == MembershipRole.SYSTEM_ADMIN and caller_role != "SYSTEM_ADMIN":
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "code": "SYSTEM_ADMIN_REQUIRED",
+                "message": "Only a system administrator may change a system administrator.",
+            },
+        )
+    stops_being_admin = payload.is_active is False or (
+        payload.role is not None and payload.role not in _ADMIN_MEMBERSHIP_ROLES
+    )
+    if membership.is_active and membership.role in _ADMIN_MEMBERSHIP_ROLES and stops_being_admin:
+        other_admins = (
+            session.query(Membership)
+            .join(User, User.id == Membership.user_id)
+            .filter(
+                Membership.organization_id == active_org_id,
+                Membership.id != membership.id,
+                Membership.is_active.is_(True),
+                Membership.role.in_(_ADMIN_MEMBERSHIP_ROLES),
+                User.is_active.is_(True),
+            )
+            .count()
+        )
+        if other_admins == 0:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "LAST_ADMIN",
+                    "message": "An organization needs at least one active administrator. Add another one first.",
+                },
+            )
+
     if payload.role is not None:
         membership.role = payload.role
     if payload.is_active is not None:

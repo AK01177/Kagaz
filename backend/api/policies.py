@@ -18,6 +18,7 @@ from app.crud.policy import (
     update_policy,
 )
 from services.policy_ingestion import index_pending_text_versions
+from services.policy_retrieval import readable_classifications
 from app.schemas.policy import (
     PolicyCreate,
     PolicyResponse,
@@ -50,7 +51,9 @@ async def list_policies_endpoint(
     is_active: Optional[bool] = Query(None, description="Filter active/inactive policies"),
 ):
     """List policies belonging to the authenticated user's organization."""
-    return list_policies(db, organization_id=user["organization_id"], domain=domain, is_active=is_active)
+    policies = list_policies(db, organization_id=user["organization_id"], domain=domain, is_active=is_active)
+    readable = readable_classifications(user["role"])
+    return [policy for policy in policies if policy.classification in readable]
 
 
 @router.get("/{policy_id}", response_model=PolicyResponse)
@@ -61,7 +64,7 @@ async def get_policy_endpoint(
 ):
     """Fetch policy details by ID within the caller's organization."""
     policy = get_policy(db, policy_id=policy_id, organization_id=user["organization_id"])
-    if not policy:
+    if not policy or policy.classification not in readable_classifications(user["role"]):
         raise HTTPException(status_code=404, detail={"code": "POLICY_NOT_FOUND", "message": f"Policy '{policy_id}' not found."})
     return policy
 

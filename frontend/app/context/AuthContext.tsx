@@ -1,6 +1,6 @@
 "use client";
 
-import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import type { Session } from "@supabase/supabase-js";
 import { supabase } from "../lib/supabase";
 import { apiError } from "../lib/api";
@@ -40,9 +40,19 @@ export interface AuthContextType {
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 const ORG_CONFIRMED_KEY = "kagaz_org_confirmed";
+const ACTIVE_ORG_KEY = "kagaz_active_org";
+
+function rememberedOrg(): string | null {
+  try { return localStorage.getItem(ACTIVE_ORG_KEY); } catch { return null; }
+}
+
+/** Keep the previous object when nothing changed, so pages do not reload their data. */
+function unchanged<T>(previous: T, next: T): T {
+  return JSON.stringify(previous) === JSON.stringify(next) ? previous : next;
+}
 
 export function clearStoredSession() {
-  for (const key of ["kagaz_token", "kagaz_active_org", "kagaz_user_email", "kagaz_user_role", "kagaz_user_name", ORG_CONFIRMED_KEY]) {
+  for (const key of ["kagaz_token", ACTIVE_ORG_KEY, "kagaz_user_email", "kagaz_user_role", "kagaz_user_name", ORG_CONFIRMED_KEY]) {
     try { localStorage.removeItem(key); sessionStorage.removeItem(key); } catch { /* restricted storage */ }
   }
   try {
@@ -63,27 +73,56 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     try { return typeof window !== "undefined" && sessionStorage.getItem(ORG_CONFIRMED_KEY) === "1"; } catch { return false; }
   });
 
+  // Whose profile is on screen. Lets a renewed session update quietly instead of starting over.
+  const loadedRef = useRef<{ authUserId: string; orgId: string; token: string } | null>(null);
+  // The user of the newest session, so a slow response cannot sign someone back in after log out.
+  const sessionUserRef = useRef<string | null>(null);
+
+  const forgetProfile = useCallback(() => {
+    loadedRef.current = null;
+    setUser(null); setActiveOrgId(null); setMemberships([]);
+  }, []);
+
   const loadIdentity = useCallback(async (
     session: Session | null,
     targetOrg?: string | null,
   ): Promise<{ success: boolean; error?: string; code?: string }> => {
+    sessionUserRef.current = session?.user.id ?? null;
     if (!session || !supabase) {
-      setToken(null); setUser(null); setActiveOrgId(null); setMemberships([]);
+      setToken(null); forgetProfile();
       return { success: false, error: "No active Supabase session was returned." };
     }
-    setToken(session.access_token); setUser(null); setActiveOrgId(null); setMemberships([]);
-    const headers: Record<string, string> = { Authorization: `Bearer ${session.access_token}` };
-    if (targetOrg) headers["X-Organization-Id"] = targetOrg;
-    try {
-      const [profileRes, membershipsRes] = await Promise.all([
+    const authUserId = session.user.id;
+    const loaded = loadedRef.current?.authUserId === authUserId ? loadedRef.current : null;
+    let orgId = targetOrg || loaded?.orgId;
+    // supabase-js repeats the same session, for example when the tab regains focus.
+    if (loaded && loaded.token === session.access_token && orgId === loaded.orgId) return { success: true };
+    setToken(session.access_token);
+    if (!loaded) forgetProfile();
+    const request = () => {
+      const headers: Record<string, string> = { Authorization: `Bearer ${session.access_token}` };
+      if (orgId) headers["X-Organization-Id"] = orgId;
+      return Promise.all([
         fetch(`/api/auth/me`, { headers }),
         fetch(`/api/auth/memberships`, { headers }),
       ]);
+    };
+    try {
+      let [profileRes, membershipsRes] = await request();
+      // The remembered organization may no longer include this user: fall back to their default one.
+      if (profileRes.status === 403 && !loaded && orgId && orgId === rememberedOrg()) {
+        try { localStorage.removeItem(ACTIVE_ORG_KEY); } catch { /* restricted storage */ }
+        orgId = undefined;
+        [profileRes, membershipsRes] = await request();
+      }
+      if (sessionUserRef.current !== authUserId) return { success: false, error: "You signed out." };
       if (profileRes.status === 401) {
-        setSessionExpired(true); setUser(null); setToken(null);
+        setSessionExpired(true); setToken(null); forgetProfile();
         return { success: false, error: "Kagaz rejected the Supabase access token. Check the backend Supabase URL and key, then restart the backend." };
       }
       if (!profileRes.ok) {
+        // While renewing, only a refusal signs the user out. A brief outage keeps them in.
+        if (loaded && profileRes.status === 403) forgetProfile();
         const data = await profileRes.json().catch(() => null);
         return {
           success: false,
@@ -98,24 +137,29 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         organization_id: profile.organization_id, active: profile.active ?? true,
       };
       const membershipData = membershipsRes.ok ? await membershipsRes.json() : null;
-      setToken(session.access_token); setUser(nextUser); setActiveOrgId(nextUser.organization_id);
-      setMemberships(membershipData?.memberships?.length ? membershipData.memberships : [{ organization_id: nextUser.organization_id, role: nextUser.role }]);
+      const nextMemberships: OrganizationMembership[] = membershipData?.memberships?.length
+        ? membershipData.memberships
+        : [{ organization_id: nextUser.organization_id, role: nextUser.role }];
+      loadedRef.current = { authUserId, orgId: nextUser.organization_id, token: session.access_token };
+      setToken(session.access_token); setActiveOrgId(nextUser.organization_id);
+      setUser((previous) => unchanged(previous, nextUser));
+      setMemberships((previous) => (!membershipData && loaded ? previous : unchanged(previous, nextMemberships)));
       setSessionExpired(false);
       return { success: true };
     } catch (error) {
-      setToken(session.access_token);
       return { success: false, error: error instanceof Error ? error.message : "Could not connect to the Kagaz backend." };
     }
-  }, []);
+  }, [forgetProfile]);
 
   useEffect(() => {
     if (!supabase) return;
     let active = true;
-    supabase.auth.getSession().then(({ data }) => {
-      if (active) void loadIdentity(data.session, localStorage.getItem("kagaz_active_org"));
-    }).finally(() => { if (active) setIsLoading(false); });
+    // Fires with the stored session first (INITIAL_SESSION), then on sign-in, renewal and sign-out.
     const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
-      if (active) void loadIdentity(session, localStorage.getItem("kagaz_active_org"));
+      if (!active) return;
+      // Loading ends only once the profile has arrived, so protected pages do not redirect early.
+      void loadIdentity(session, loadedRef.current ? null : rememberedOrg())
+        .finally(() => { if (active) setIsLoading(false); });
     });
     return () => { active = false; subscription.unsubscribe(); };
   }, [loadIdentity]);
@@ -165,9 +209,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const logout = useCallback((options?: { reason?: string }) => {
     if (supabase) void supabase.auth.signOut();
-    clearStoredSession(); setOrgConfirmed(false); setToken(null); setUser(null); setActiveOrgId(null); setMemberships([]);
+    sessionUserRef.current = null;
+    clearStoredSession(); setOrgConfirmed(false); setToken(null); forgetProfile();
     if (options?.reason === "expired") setSessionExpired(true);
-  }, []);
+  }, [forgetProfile]);
 
   const switchOrganization = useCallback(async (organizationId: string) => {
     if (!token || !memberships.some((membership) => membership.organization_id === organizationId)) return { success: false, error: "You are not a member of that organization." };
@@ -176,7 +221,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const profile = await response.json();
     setUser({ user_id: profile.user_id, email: profile.email || "", name: profile.name || profile.email || "Kagaz User", role: profile.role, organization_id: profile.organization_id, active: profile.active ?? true });
     setActiveOrgId(profile.organization_id);
-    try { localStorage.setItem("kagaz_active_org", profile.organization_id); } catch { /* restricted storage */ }
+    if (loadedRef.current) loadedRef.current.orgId = profile.organization_id;
+    try { localStorage.setItem(ACTIVE_ORG_KEY, profile.organization_id); } catch { /* restricted storage */ }
     return { success: true };
   }, [token, memberships]);
 

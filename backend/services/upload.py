@@ -280,8 +280,7 @@ def save_upload(file: UploadFile, storage: DocumentStorage, user: dict, db: any 
 
             response["file_size"] = size
 
-            # Persist before publishing metadata so a failed database write can
-            # downgrade the local result from EXTRACTED to CLASSIFIED.
+            # A document with no database row is invisible to every queue, so a failed write fails the upload.
             if db is not None:
                 persisted = _persist_to_db(
                     db,
@@ -295,9 +294,7 @@ def save_upload(file: UploadFile, storage: DocumentStorage, user: dict, db: any 
                     extraction=extraction_obj if extracted_fields else None,
                 )
                 if not persisted:
-                    response["status"] = "CLASSIFIED"
-                    extracted_fields = None
-                    extracted_confidences = None
+                    raise UploadError(500, "PERSISTENCE_FAILURE", "The document could not be saved. Please upload it again.")
 
             metadata = {
                 **response,

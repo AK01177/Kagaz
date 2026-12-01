@@ -12,6 +12,7 @@ import { PolicyValidationTab } from "./components/PolicyValidationTab";
 import { AuditTrailTab } from "./components/AuditTrailTab";
 import { AssistantTab } from "./components/AssistantTab";
 import { OverrideSheet } from "./components/OverrideSheet";
+import { SubmitPanel } from "./components/SubmitPanel";
 import { useDocumentDetails } from "./hooks/useDocumentDetails";
 
 function DocumentDetailsContent(props: {
@@ -51,6 +52,7 @@ function DocumentDetailsContent(props: {
     categoryName,
     ocrTextLength,
     fetchWithAuth,
+    user,
   } = useDocumentDetails(documentId, isDemo);
 
   if (loadingDoc) {
@@ -121,6 +123,19 @@ function DocumentDetailsContent(props: {
         onRerunExtraction={rerunExtraction}
         onOpenOverride={() => setShowOverride(true)}
       />
+
+      {user?.role === "SUBMITTER" && !isDemo && (
+        <SubmitPanel
+          documentId={documentId}
+          status={document.status}
+          reviewerComment={document.last_decision_comment}
+          fetchWithAuth={fetchWithAuth}
+          onSubmitted={(newStatus) => {
+            setDocument((prev) => (prev ? { ...prev, status: newStatus } : prev));
+            refreshAuditTrail();
+          }}
+        />
+      )}
 
       <nav className="doc-nav-tabs" aria-label="Document view tabs">
         <button

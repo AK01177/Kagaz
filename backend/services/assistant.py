@@ -29,6 +29,7 @@ from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from services.document_access import can_view_document
+from services.policy_visibility import visible_policy_run
 from app.models.document import Document
 from app.models.extraction import Extraction
 from app.models.policy import Policy, PolicyChunk, PolicyVersion
@@ -261,6 +262,9 @@ def query_document_assistant(
         doc_sources=doc_sources,
         policy_sources=policy_sources,
         validation_run=latest_val,
+        validation_findings=(
+            visible_policy_run(db, latest_val, str(actor.get("role") or ""))["findings"] if latest_val else []
+        ),
     )
 
 
@@ -365,6 +369,7 @@ def _grounded_heuristic_fallback(
     doc_sources: list[AssistantSourceReference],
     policy_sources: list[AssistantSourceReference],
     validation_run: Optional[PolicyValidationRun],
+    validation_findings: list[dict],
 ) -> AssistantQueryResponse:
     """
     Factual deterministic matcher when LLM is unavailable or for testing environments.
@@ -446,21 +451,21 @@ def _grounded_heuristic_fallback(
         )
 
     # 4. Check validation findings
-    if validation_run and validation_run.findings:
-        finding = validation_run.findings[0]
+    if validation_run and validation_findings:
+        finding = validation_findings[0]
         return AssistantQueryResponse(
             document_id=document.id,
             question=question,
             answer=(
                 f"Validation findings for this document: Status is {validation_run.status}. "
-                f"Finding: {finding.explanation}"
+                f"Finding: {finding['explanation']}"
             ),
             sources=[
                 AssistantSourceReference(
                     source_type="VALIDATION_FINDING",
-                    title=f"Validation Check: {finding.requirement}",
+                    title=f"Validation Check: {finding['requirement']}",
                     reference="policy_validation_findings",
-                    excerpt=f"Status: {finding.status}. {finding.explanation}",
+                    excerpt=f"Status: {finding['status']}. {finding['explanation']}",
                 )
             ],
             is_grounded=True,
