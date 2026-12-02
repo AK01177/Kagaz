@@ -324,7 +324,6 @@ function DocumentsContent() {
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                 />
-                <kbd>⌘ K</kbd>
               </label>
             </div>
           </div>
