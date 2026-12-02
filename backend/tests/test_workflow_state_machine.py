@@ -25,7 +25,12 @@ from app.models.validation import ValidationResult
 from app.models.workflow import DocumentTransition, WorkflowAction
 from main import app
 from services.validation import validate_document
-from services.workflow import WorkflowError, assign_reviewer, submit_document
+from services.workflow import (
+    WorkflowError,
+    _require_role,
+    assign_reviewer,
+    submit_document,
+)
 from storage.document_storage import DocumentStorage
 
 TEST_JWT_SECRET = "test-workflow-secret-key-at-least-32-bytes"
@@ -530,3 +535,22 @@ class TestValidationSeparationAndAtomicity:
         assert fresh_doc.assigned_reviewer_id is None
         assert fresh_doc.revision_number == 0
         assert transitions == []
+
+@pytest.mark.parametrize(
+    "actor",
+    [
+        {"role": "SUBMITTER", "active": True},
+        {"sub": "", "role": "SUBMITTER", "active": True},
+        {"sub": "   ", "role": "SUBMITTER", "active": True},
+    ],
+)
+def test_require_role_rejects_missing_or_empty_actor_subject(actor: dict) -> None:
+    with pytest.raises(WorkflowError) as exc_info:
+        _require_role(
+            actor,
+            allowed_roles={"SUBMITTER"},
+            action_label="submit a document",
+        )
+
+    assert exc_info.value.status_code == 403
+    assert exc_info.value.code == "WORKFLOW_FORBIDDEN"
