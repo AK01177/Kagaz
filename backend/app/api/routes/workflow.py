@@ -19,6 +19,7 @@ from app.schemas.workflow import (
     ResubmitDocumentRequest,
     ReviewCommentRequest,
     ReviewCommentResponse,
+    QueueCountResponse,
     ReviewQueueResponse,
     SubmitDocumentRequest,
     SubmitForApprovalRequest,
@@ -27,6 +28,8 @@ from services.workflow import (
     WorkflowError,
     add_review_comment,
     assign_reviewer,
+    count_approval_queue,
+    count_review_queue,
     decide_document,
     get_approval_queue,
     get_document_audit_trail,
@@ -99,6 +102,30 @@ def get_approval_queue_endpoint(
     return _run_workflow_action(
         lambda: get_approval_queue(session, actor, assigned_to_me=assigned_to_me)
     )
+
+
+@router.get("/workflow/review-queue/count", response_model=QueueCountResponse)
+def get_review_queue_count_endpoint(
+    actor: Annotated[dict, Depends(require_permission(Permission.WORKFLOW_REVIEW_QUEUE))],
+    assigned_to_me: bool = Query(default=False),
+    db: Annotated[Optional[Session], Depends(get_db)] = None,
+) -> QueueCountResponse:
+    """Number of documents in the review queue, for badges. Same visibility rules as the list."""
+    session = _require_db(db)
+    total = _run_workflow_action(lambda: count_review_queue(session, actor, assigned_to_me=assigned_to_me))
+    return QueueCountResponse(total=total)
+
+
+@router.get("/workflow/approval-queue/count", response_model=QueueCountResponse)
+def get_approval_queue_count_endpoint(
+    actor: Annotated[dict, Depends(require_permission(Permission.WORKFLOW_APPROVAL_QUEUE))],
+    assigned_to_me: bool = Query(default=False),
+    db: Annotated[Optional[Session], Depends(get_db)] = None,
+) -> QueueCountResponse:
+    """Number of documents in the approval queue, for badges. Same visibility rules as the list."""
+    session = _require_db(db)
+    total = _run_workflow_action(lambda: count_approval_queue(session, actor, assigned_to_me=assigned_to_me))
+    return QueueCountResponse(total=total)
 
 
 @router.get("/workflow/reviewers", response_model=List[EligibleReviewerResponse])
