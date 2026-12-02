@@ -7,6 +7,7 @@ from typing import Sequence, Union
 
 from alembic import op
 import sqlalchemy as sa
+from sqlalchemy.dialects import postgresql
 
 
 revision: str = "d8e2f7a1c904"
@@ -16,9 +17,11 @@ depends_on = None
 
 
 def upgrade() -> None:
-    membership_role = sa.Enum(
-        "SUBMITTER", "REVIEWER", "APPROVER", "ORG_ADMIN", "SYSTEM_ADMIN", "COMPLIANCE", "AUDITOR",
-        name="membershiprole",
+    roles = ("SUBMITTER", "REVIEWER", "APPROVER", "ORG_ADMIN", "SYSTEM_ADMIN", "COMPLIANCE", "AUDITOR")
+    # The membershiprole type already exists (created with the memberships table), so on
+    # PostgreSQL reuse it instead of trying to CREATE TYPE again.
+    membership_role = sa.Enum(*roles, name="membershiprole").with_variant(
+        postgresql.ENUM(*roles, name="membershiprole", create_type=False), "postgresql"
     )
     op.create_table(
         "organization_invites",
