@@ -15,11 +15,22 @@ DATABASE_URL = os.getenv(
 )
 
 connect_args = {}
+pool_options: dict = {"pool_pre_ping": True}
 if "postgresql" in DATABASE_URL:
     connect_args["connect_timeout"] = 2
+    # Opening a database connection is slow (seconds over a long distance), so keep a few
+    # open and reuse them. Recycling before the pooler's idle timeout avoids stale ones.
+    # DB_POOL_PRE_PING=false skips the extra "SELECT 1" round trip per request; only do
+    # that once the API and the database are in the same region and connections stay healthy.
+    pool_options.update(
+        pool_pre_ping=os.getenv("DB_POOL_PRE_PING", "true").strip().lower() not in {"0", "false", "no"},
+        pool_size=int(os.getenv("DB_POOL_SIZE", "5")),
+        max_overflow=int(os.getenv("DB_MAX_OVERFLOW", "10")),
+        pool_recycle=int(os.getenv("DB_POOL_RECYCLE_SECONDS", "300")),
+    )
 
 try:
-    engine = create_engine(DATABASE_URL, pool_pre_ping=True, connect_args=connect_args)
+    engine = create_engine(DATABASE_URL, connect_args=connect_args, **pool_options)
     SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 except Exception:
     engine = None
