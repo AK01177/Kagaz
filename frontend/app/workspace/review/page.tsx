@@ -86,7 +86,7 @@ function EmptyQueueView({ onRefresh }: { onRefresh: () => void }) {
 }
 
 function ReviewContent() {
-  const { fetchWithAuth, activeOrgId, user } = useAuth();
+  const { fetchWithAuth, activeOrgId, user, memberships } = useAuth();
   const [queue, setQueue] = useState<QueueItem[]>([]);
   const [active, setActive] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -109,7 +109,11 @@ function ReviewContent() {
   const [filePreviewFailure, setFilePreviewFailure] = useState<{ documentId: string; message: string } | null>(null);
   const [loadingPreview, setLoadingPreview] = useState(false);
 
-  const currentOrg = activeOrgId || user?.organization_id || "Enterprise Workspace";
+  const currentOrgId = activeOrgId || user?.organization_id || "";
+  const currentOrg =
+    memberships.find((m) => m.organization_id === currentOrgId)?.organization_name ||
+    currentOrgId ||
+    "Enterprise Workspace";
 
   const loadReviewQueue = useCallback(async () => {
     setLoading(true);
