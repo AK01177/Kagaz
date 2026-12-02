@@ -149,6 +149,7 @@ class TestFullAuditLifecycleAndChronology:
     ) -> None:
         actors = _seed_org_and_users(db_session)
 
+        monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter-key")
         monkeypatch.setattr(
             "services.upload.classify_document",
             lambda text: ClassificationResult(category=DocumentCategory.FINANCIAL, confidence=0.96),

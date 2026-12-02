@@ -58,6 +58,15 @@ class ClassificationCorrectionRequest(BaseModel):
     notes: Optional[str] = Field(None, description="Optional reviewer notes or rationale for correction.")
 
 
+def _filter_extracted_fields(extraction_result) -> tuple[dict, dict]:
+    """Return only present extracted fields and their matching confidence scores."""
+    raw_fields = extraction_result.to_flat_dict()
+    raw_conf = extraction_result.get_field_confidences()
+    extracted_fields = {k: v for k, v in raw_fields.items() if v is not None}
+    extracted_confidence = {k: v for k, v in raw_conf.items() if k in extracted_fields}
+    return extracted_fields, extracted_confidence
+
+
 def _reset_status_before_review(doc, has_extraction: bool) -> None:
     """After re-classifying, set EXTRACTED/CLASSIFIED - but never pull a document back out of review."""
     from app.models.document import DocumentStatus
@@ -416,8 +425,9 @@ async def correct_classification(
     try:
         text = extract_text(document_id, storage)
         extraction = extract_structured_fields(text, normalized_category)
-        metadata["extracted_fields"] = extraction.to_flat_dict()
-        metadata["extracted_confidence"] = extraction.get_field_confidences()
+        extracted_fields, extracted_confidence = _filter_extracted_fields(extraction)
+        metadata["extracted_fields"] = extracted_fields
+        metadata["extracted_confidence"] = extracted_confidence
         metadata["status"] = "EXTRACTED"
     except Exception:
         metadata.pop("extracted_fields", None)
@@ -595,10 +605,7 @@ async def run_extraction(
         extraction_result = await run_in_threadpool(
             extract_structured_fields, text, document_category
         )
-        raw_fields = extraction_result.to_flat_dict()
-        raw_conf = extraction_result.get_field_confidences()
-        extracted_fields = {k: v for k, v in raw_fields.items() if v is not None}
-        extracted_confidence = {k: v for k, v in raw_conf.items() if k in extracted_fields}
+        extracted_fields, extracted_confidence = _filter_extracted_fields(extraction_result)
     except Exception as exc:
         if db is not None:
             try:
@@ -728,8 +735,9 @@ async def reclassify_document(
         extraction = None
         try:
             extraction = extract_structured_fields(text, result.category.value)
-            metadata["extracted_fields"] = extraction.to_flat_dict()
-            metadata["extracted_confidence"] = extraction.get_field_confidences()
+            extracted_fields, extracted_confidence = _filter_extracted_fields(extraction)
+            metadata["extracted_fields"] = extracted_fields
+            metadata["extracted_confidence"] = extracted_confidence
             metadata["status"] = "EXTRACTED"
         except Exception:
             metadata.pop("extracted_fields", None)
