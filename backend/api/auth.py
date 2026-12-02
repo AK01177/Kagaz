@@ -2,13 +2,15 @@
 from __future__ import annotations
 
 import os
+from datetime import datetime, timezone
 from typing import Annotated, Callable, Collection, Optional
 
 import httpx
 from fastapi import APIRouter, Depends, Header, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
-from sqlalchemy import func
+from sqlalchemy import and_, func, or_, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 try:
@@ -23,6 +25,7 @@ try:
     from app.db.session import get_db
     from app.crud.organization import unique_slug
     from app.models.membership import Membership, MembershipRole
+    from app.models.invite import OrganizationInvite
     from app.models.organization import Organization
     from app.models.user import User
 except ImportError:
@@ -37,6 +40,7 @@ except ImportError:
     from backend.app.db.session import get_db
     from backend.app.crud.organization import unique_slug
     from backend.app.models.membership import Membership, MembershipRole
+    from backend.app.models.invite import OrganizationInvite
     from backend.app.models.organization import Organization
     from backend.app.models.user import User
 
@@ -314,6 +318,10 @@ class CreateOrganizationRequest(BaseModel):
     name: str = Field(min_length=2, max_length=120)
 
 
+class RedeemInviteRequest(BaseModel):
+    code: str = Field(min_length=1, max_length=32)
+
+
 @router.post("/organizations", status_code=201)
 def create_my_organization(
     payload: CreateOrganizationRequest,
@@ -366,6 +374,58 @@ def create_my_organization(
     db.add(Membership(user_id=user.id, organization_id=org.id, role=MembershipRole.ORG_ADMIN, is_active=True))
     db.commit()
     return {"organization_id": org.id, "organization_name": org.name, "role": MembershipRole.ORG_ADMIN.value}
+
+
+@router.post("/invites/redeem", status_code=200)
+def redeem_organization_invite(
+    payload: RedeemInviteRequest,
+    credentials: Annotated[Optional[HTTPAuthorizationCredentials], Depends(bearer)],
+    db: Annotated[Optional[Session], Depends(get_auth_db)] = None,
+) -> dict:
+    """Redeem a valid role-scoped invite without requiring a prior membership."""
+    if credentials is None or credentials.scheme.lower() != "bearer" or not credentials.credentials.strip():
+        raise _unauthenticated()
+    if db is None:
+        raise HTTPException(status_code=503, detail={"code": "AUTH_DATABASE_UNAVAILABLE", "message": "Organization storage is unavailable."})
+    auth_user = _supabase_user_from_token(credentials.credentials.strip())
+    if not auth_user.get("email_confirmed_at"):
+        raise HTTPException(status_code=403, detail={"code": "EMAIL_NOT_CONFIRMED", "message": "Confirm your email address before redeeming an invite."})
+    invalid = lambda: HTTPException(status_code=400, detail={"code": "INVALID_INVITE", "message": "Invalid or expired invite code."})
+    code = payload.code.strip().upper()
+    invite = db.query(OrganizationInvite).filter(OrganizationInvite.code == code).first()
+    organization = db.query(Organization).filter(Organization.id == invite.organization_id, Organization.is_active.is_(True)).first() if invite else None
+    if invite is None or organization is None or invite.is_revoked:
+        raise invalid()
+    if invite.expires_at is not None:
+        expires_at = invite.expires_at.replace(tzinfo=timezone.utc) if invite.expires_at.tzinfo is None else invite.expires_at
+        if expires_at <= datetime.now(timezone.utc):
+            raise invalid()
+    if invite.max_uses is not None and invite.uses_count >= invite.max_uses:
+        raise invalid()
+    email, subject = str(auth_user["email"]).strip().lower(), str(auth_user["id"])
+    user = db.query(User).filter(func.lower(User.email) == email).first()
+    if user is not None and user.provider == "supabase" and user.provider_subject not in (None, subject):
+        raise HTTPException(status_code=409, detail={"code": "IDENTITY_ALREADY_LINKED", "message": "This Kagaz profile is linked to another identity provider account."})
+    if user is not None and not user.is_active:
+        raise HTTPException(status_code=403, detail={"code": "ACCOUNT_INACTIVE", "message": "An active account is required."})
+    if user is None:
+        user = User(email=email, full_name=(auth_user.get("user_metadata") or {}).get("full_name"), is_active=True)
+        db.add(user); db.flush()
+    user.provider, user.provider_subject = "supabase", subject
+    if db.query(Membership).filter(Membership.organization_id == invite.organization_id, Membership.user_id == user.id).first():
+        raise HTTPException(status_code=409, detail={"code": "MEMBERSHIP_ALREADY_EXISTS", "message": "You are already a member of this organization."})
+    try:
+        membership = Membership(organization_id=invite.organization_id, user_id=user.id, role=invite.role, is_active=True)
+        db.add(membership); db.flush()
+        claimed = db.execute(update(OrganizationInvite).where(and_(OrganizationInvite.id == invite.id, OrganizationInvite.is_revoked.is_(False), or_(OrganizationInvite.expires_at.is_(None), OrganizationInvite.expires_at > func.current_timestamp()), or_(OrganizationInvite.max_uses.is_(None), OrganizationInvite.uses_count < OrganizationInvite.max_uses))).values(uses_count=OrganizationInvite.uses_count + 1))
+        if claimed.rowcount != 1:
+            db.rollback(); raise invalid()
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail={"code": "MEMBERSHIP_ALREADY_EXISTS", "message": "You are already a member of this organization."})
+    role = membership.role.value if hasattr(membership.role, "value") else str(membership.role)
+    return {"organization_id": organization.id, "organization_name": organization.name, "role": role}
 
 
 def _require_permission_access(

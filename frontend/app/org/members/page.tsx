@@ -25,6 +25,19 @@ interface AdminOrgSummary {
   active_member_count: number;
 }
 
+interface OrganizationInvite {
+  id: string;
+  organization_id: string;
+  code: string;
+  role: string;
+  expires_at: string | null;
+  max_uses: number | null;
+  uses_count: number;
+  is_revoked: boolean;
+  created_at: string;
+  expired?: boolean;
+}
+
 function AdminUsersContent() {
   const { user, activeOrgId, fetchWithAuth, isAuthenticated } = useAuth();
   const currentOrg = activeOrgId || user?.organization_id || "ACME GLOBAL ENTERPRISE";
@@ -37,9 +50,12 @@ function AdminUsersContent() {
 
   // Invite Info Modal
   const [showInviteModal, setShowInviteModal] = useState(false);
+  const [showCodeModal, setShowCodeModal] = useState(false);
 
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setShowInviteModal(false); };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") { setShowInviteModal(false); setShowCodeModal(false); }
+    };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
@@ -48,6 +64,35 @@ function AdminUsersContent() {
   const [inviteError, setInviteError] = useState<string | null>(null);
   const [inviting, setInviting] = useState(false);
   const [updatingUserId, setUpdatingUserId] = useState<string | null>(null);
+  const [inviteCodes, setInviteCodes] = useState<OrganizationInvite[]>([]);
+  const [inviteCodesLoading, setInviteCodesLoading] = useState(true);
+  const [inviteCodesError, setInviteCodesError] = useState<string | null>(null);
+  const [inviteCodeRole, setInviteCodeRole] = useState("SUBMITTER");
+  const [expiresInHours, setExpiresInHours] = useState("168");
+  const [maxUses, setMaxUses] = useState("1");
+  const [generatingCode, setGeneratingCode] = useState(false);
+  const [codeModalError, setCodeModalError] = useState<string | null>(null);
+  const [copiedValue, setCopiedValue] = useState<string | null>(null);
+
+  const loadInviteCodes = useCallback(async () => {
+    if (!isAuthenticated) return;
+    setInviteCodesLoading(true);
+    setInviteCodesError(null);
+    try {
+      const res = await fetchWithAuth("/api/admin/invites");
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(apiError(data, `HTTP ${res.status}`));
+      setInviteCodes(Array.isArray(data?.invites) ? data.invites.map((invite: OrganizationInvite) => ({
+        ...invite,
+        expired: Boolean(invite.expires_at && new Date(invite.expires_at).getTime() <= Date.now()),
+      })) : []);
+    } catch (err) {
+      setInviteCodesError(err instanceof Error ? err.message : "Could not load invite codes.");
+      setInviteCodes([]);
+    } finally {
+      setInviteCodesLoading(false);
+    }
+  }, [fetchWithAuth, isAuthenticated]);
 
   const loadAdminData = useCallback(async () => {
     if (!isAuthenticated) return;
@@ -90,9 +135,10 @@ function AdminUsersContent() {
   useEffect(() => {
     const timer = setTimeout(() => {
       loadAdminData();
+      loadInviteCodes();
     }, 0);
     return () => clearTimeout(timer);
-  }, [loadAdminData]);
+  }, [loadAdminData, loadInviteCodes]);
 
   async function handleAddMember(e: React.FormEvent) {
     e.preventDefault();
@@ -186,6 +232,58 @@ function AdminUsersContent() {
     }
   }
 
+  async function handleGenerateCode(e: React.FormEvent) {
+    e.preventDefault();
+    setGeneratingCode(true);
+    setCodeModalError(null);
+    try {
+      const res = await fetchWithAuth("/api/admin/invites", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          role: inviteCodeRole,
+          expires_in_hours: Number(expiresInHours),
+          max_uses: maxUses === "unlimited" ? null : Number(maxUses),
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        setCodeModalError(apiError(data, `Could not generate invite code (HTTP ${res.status}).`));
+        return;
+      }
+      setShowCodeModal(false);
+      setInviteCodes((codes) => [data, ...codes]);
+      setSuccessNotice(`Invite code ${data.code} generated for ${data.role}.`);
+    } catch {
+      setCodeModalError("Could not reach the server. Try again.");
+    } finally {
+      setGeneratingCode(false);
+    }
+  }
+
+  async function handleCopy(value: string, key: string) {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedValue(key);
+      window.setTimeout(() => setCopiedValue((current) => current === key ? null : current), 1600);
+    } catch {
+      setError("Your browser could not copy the invite. Select and copy it manually.");
+    }
+  }
+
+  async function handleRevokeCode(invite: OrganizationInvite) {
+    setInviteCodesError(null);
+    try {
+      const res = await fetchWithAuth(`/api/admin/invites/${invite.id}`, { method: "DELETE" });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(apiError(data, `HTTP ${res.status}`));
+      setInviteCodes((codes) => codes.map((code) => code.id === invite.id ? data : code));
+      setSuccessNotice(`Invite code ${invite.code} revoked.`);
+    } catch (err) {
+      setInviteCodesError(err instanceof Error ? err.message : "Could not revoke this invite code.");
+    }
+  }
+
   const roleCounts = {
     reviewers: users.filter((u) => u.role === "REVIEWER").length,
     submitters: users.filter((u) => u.role === "SUBMITTER").length,
@@ -210,11 +308,14 @@ function AdminUsersContent() {
             </p>
           </div>
           <div style={{ display: "flex", gap: "10px" }}>
-            <Button variant="secondary" icon="refresh" onClick={loadAdminData}>
+            <Button variant="secondary" icon="refresh" onClick={() => { loadAdminData(); loadInviteCodes(); }}>
               Sync Directory
             </Button>
             <Button variant="primary" icon="contact" onClick={() => setShowInviteModal(true)}>
               Invite User +
+            </Button>
+            <Button variant="secondary" onClick={() => { setCodeModalError(null); setShowCodeModal(true); }}>
+              Generate Invite Code
             </Button>
           </div>
         </div>
@@ -452,7 +553,84 @@ function AdminUsersContent() {
             )}
           </div>
         </section>
+
+        <section className="library-card" style={{ marginTop: "24px" }}>
+          <div className="library-toolbar">
+            <div>
+              <span className="eyebrow">ROLE-SCOPED ACCESS</span>
+              <h2>Invite Codes</h2>
+            </div>
+            <Button variant="primary" onClick={() => { setCodeModalError(null); setShowCodeModal(true); }}>Generate Invite Code</Button>
+          </div>
+          {inviteCodesError && (
+            <p role="alert" style={{ margin: "0 20px 16px", color: "var(--red)", fontSize: "12px" }}>
+              Invite codes unavailable: {inviteCodesError}
+            </p>
+          )}
+          <div className="library-table">
+            <div className="lib-row lib-head" style={{ gridTemplateColumns: "1.5fr 1fr 1fr 1.2fr 1.6fr" }}>
+              <span>CODE</span><span>ROLE</span><span>USES</span><span>STATUS</span><span style={{ textAlign: "right" }}>ACTIONS</span>
+            </div>
+            {inviteCodesLoading ? (
+              <div style={{ padding: "28px", textAlign: "center", color: "var(--muted)", fontSize: "12px" }}>Loading invite codes...</div>
+            ) : inviteCodes.length === 0 ? (
+              <div style={{ padding: "32px 24px", textAlign: "center", color: "var(--muted)", fontSize: "12px" }}>
+                No invite codes yet. Generate one to let a teammate join with a role you choose.
+              </div>
+            ) : inviteCodes.map((invite) => {
+              const active = !invite.is_revoked && !invite.expired && (invite.max_uses === null || invite.uses_count < invite.max_uses);
+              const inviteLink = `${window.location.origin}/login?invite=${encodeURIComponent(invite.code)}`;
+              return (
+                <div key={invite.id} className="lib-row" style={{ gridTemplateColumns: "1.5fr 1fr 1fr 1.2fr 1.6fr", cursor: "default" }}>
+                  <code style={{ fontSize: "11px", fontWeight: 600 }}>{invite.code}</code>
+                  <Badge tone={invite.role === "ORG_ADMIN" || invite.role === "SYSTEM_ADMIN" ? "violet" : "green"}>{invite.role}</Badge>
+                  <span style={{ fontSize: "11px" }}>{invite.max_uses === null ? "Unlimited" : `${invite.uses_count} / ${invite.max_uses}`}</span>
+                  <span style={{ fontSize: "10px" }}>
+                    <Badge tone={active ? "green" : "red"}>{active ? "Active" : invite.is_revoked ? "Revoked" : "Unavailable"}</Badge>
+                    <small style={{ display: "block", color: "var(--muted)", marginTop: "4px" }}>{invite.expires_at ? `Expires ${new Date(invite.expires_at).toLocaleDateString()}` : "No expiry"}</small>
+                  </span>
+                  <div style={{ display: "flex", justifyContent: "flex-end", gap: "6px", flexWrap: "wrap" }}>
+                    <button type="button" className="btn secondary" style={{ fontSize: "10px", padding: "3px 7px" }} onClick={() => handleCopy(invite.code, `code-${invite.id}`)}>{copiedValue === `code-${invite.id}` ? "Copied" : "Copy Code"}</button>
+                    <button type="button" className="btn secondary" style={{ fontSize: "10px", padding: "3px 7px" }} onClick={() => handleCopy(inviteLink, `link-${invite.id}`)}>{copiedValue === `link-${invite.id}` ? "Copied" : "Copy Link"}</button>
+                    {!invite.is_revoked && <button type="button" className="btn secondary" style={{ fontSize: "10px", padding: "3px 7px", color: "var(--red)" }} onClick={() => handleRevokeCode(invite)}>Revoke</button>}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
       </div>
+
+      {showCodeModal && (
+        <div className="sheet-backdrop" onClick={() => setShowCodeModal(false)}>
+          <div className="library-card" style={{ maxWidth: "520px", margin: "100px auto", padding: "28px", background: "white", boxShadow: "0 20px 40px rgba(0,0,0,0.15)" }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "16px" }}>
+              <div><span className="eyebrow">ROLE-SCOPED ACCESS</span><h3 style={{ margin: "4px 0 0", font: "20px 'Newsreader', serif" }}>Generate Invite Code</h3></div>
+              <button type="button" onClick={() => setShowCodeModal(false)} style={{ background: "none", border: "none", fontSize: "20px", cursor: "pointer", color: "var(--muted)" }}>×</button>
+            </div>
+            <form onSubmit={handleGenerateCode} style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
+              <label style={{ fontSize: "11px", fontWeight: 500 }}>Role
+                <select value={inviteCodeRole} onChange={(e) => setInviteCodeRole(e.target.value)} style={{ display: "block", width: "100%", height: "36px", marginTop: "6px", border: "1px solid var(--line2, #e0ddd5)", borderRadius: "5px", padding: "0 8px", background: "white" }}>
+                  <option value="SUBMITTER">Submitter</option><option value="REVIEWER">Reviewer</option><option value="APPROVER">Approver</option><option value="ORG_ADMIN">Organization Admin</option>
+                  {user?.role === "SYSTEM_ADMIN" && <option value="SYSTEM_ADMIN">System Admin</option>}
+                </select>
+              </label>
+              <label style={{ fontSize: "11px", fontWeight: 500 }}>Expires in
+                <select value={expiresInHours} onChange={(e) => setExpiresInHours(e.target.value)} style={{ display: "block", width: "100%", height: "36px", marginTop: "6px", border: "1px solid var(--line2, #e0ddd5)", borderRadius: "5px", padding: "0 8px", background: "white" }}>
+                  <option value="24">24 hours</option><option value="168">7 days</option><option value="720">30 days</option>
+                </select>
+              </label>
+              <label style={{ fontSize: "11px", fontWeight: 500 }}>Max uses
+                <select value={maxUses} onChange={(e) => setMaxUses(e.target.value)} style={{ display: "block", width: "100%", height: "36px", marginTop: "6px", border: "1px solid var(--line2, #e0ddd5)", borderRadius: "5px", padding: "0 8px", background: "white" }}>
+                  <option value="1">Single-use (1)</option><option value="10">Team (10)</option><option value="unlimited">Unlimited</option>
+                </select>
+              </label>
+              {codeModalError && <p role="alert" style={{ margin: 0, color: "var(--red)", fontSize: "12px" }}>{codeModalError}</p>}
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px" }}><Button variant="secondary" onClick={() => setShowCodeModal(false)}>Cancel</Button><Button variant="primary" type="submit" disabled={generatingCode}>{generatingCode ? "Generating…" : "Generate Code"}</Button></div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* Invite Member Limitation & Instructions Modal */}
       {showInviteModal && (
