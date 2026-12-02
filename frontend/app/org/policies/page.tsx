@@ -544,7 +544,7 @@ function PoliciesContent() {
             <div className="library-table">
               <div
                 className="lib-row lib-head"
-                style={{ gridTemplateColumns: "2.5fr 1.2fr 1fr 1fr 1.5fr" }}
+                style={{ gridTemplateColumns: "2.2fr 1.2fr 0.9fr 0.9fr minmax(210px, 1.5fr)" }}
               >
                 <span>POLICY NAME</span>
                 <span>DOMAIN</span>
@@ -563,7 +563,7 @@ function PoliciesContent() {
                     <div
                       className="lib-row"
                       style={{
-                        gridTemplateColumns: "2.5fr 1.2fr 1fr 1fr 1.5fr",
+                        gridTemplateColumns: "2.2fr 1.2fr 0.9fr 0.9fr minmax(210px, 1.5fr)",
                         cursor: "pointer",
                         background: isExpanded ? "var(--side, #f8f7f4)" : undefined,
                       }}
@@ -611,7 +611,7 @@ function PoliciesContent() {
                       <code>{p.current_version ? `v${p.current_version.replace(/^v/i, "")}` : "None"}</code>
 
                       <div
-                        style={{ display: "flex", gap: "6px", justifyContent: "flex-end" }}
+                        style={{ display: "flex", gap: "6px", justifyContent: "flex-end", flexWrap: "wrap" }}
                         onClick={(e) => e.stopPropagation()}
                       >
                         <Button

@@ -497,7 +497,6 @@ function ReviewContent() {
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
               />
-              <kbd>⌘ K</kbd>
             </label>
             <div>
               <b

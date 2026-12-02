@@ -958,9 +958,7 @@ footer code {
    ========================================================================== */
 
 .page-head, .review-head, .inspector-head {
-  background: rgba(255, 255, 255, 0.88);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  background: #FFFFFF;
   border-bottom: 1px solid var(--line);
   padding: 24px 36px;
   position: sticky;
@@ -1762,6 +1760,9 @@ footer code {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  width: 100%;
+  box-sizing: border-box;
+  overflow-wrap: anywhere;
   box-shadow: var(--shadow-xs);
   transition: all 0.2s ease;
 }
