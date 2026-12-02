@@ -260,3 +260,62 @@ def test_only_org_admin_can_ingest_policy(policy_client):
         files={"file": ("expense-policy.pdf", _pdf(), "application/pdf")},
     )
     assert response.status_code == 403
+
+
+def test_background_ingest_returns_processing_then_finishes(policy_client, monkeypatch):
+    """A long policy must not hold the upload request open: it answers PROCESSING at once."""
+    client, session = policy_client
+    monkeypatch.setattr(
+        "services.policy_ingestion.extract_policy_pages",
+        lambda path: _pages("Policy clause: expenses require approval."),
+    )
+    monkeypatch.setattr(
+        "services.policy_ingestion.create_embeddings",
+        lambda chunks: [[0.0] * 1536 for _ in chunks],
+    )
+
+    response = client.post(
+        "/api/policies/ingest?background=true",
+        headers={"Authorization": f"Bearer {_token('org-a')}"},
+        data={"policy_name": "Expense Policy", "version": "v1", "domain": "finance"},
+        files={"file": ("expense-policy.pdf", _pdf(), "application/pdf")},
+    )
+
+    assert response.status_code == 201
+    body = response.json()
+    assert body["status"] == "PROCESSING"
+    assert body["chunk_count"] == 0
+
+    # The test client runs background tasks before returning, so the job has finished by now.
+    session.expire_all()
+    version = session.query(PolicyVersion).filter_by(id=body["policy_version_id"]).one()
+    assert version.status == PolicyVersionStatus.ACTIVE
+    assert len(version.chunks) == 1
+
+    listing = client.get(
+        f"/api/policies/{body['policy_id']}/versions",
+        headers={"Authorization": f"Bearer {_token('org-a')}"},
+    )
+    assert listing.json()[0]["status"] == "ACTIVE"
+
+
+def test_background_ingest_failure_is_recorded_on_the_version(policy_client, monkeypatch):
+    client, session = policy_client
+    monkeypatch.setattr(
+        "services.policy_ingestion.extract_policy_pages",
+        lambda path: _pages("Policy clause: expenses require approval."),
+    )
+    monkeypatch.setattr("services.policy_ingestion.create_embeddings", _raise_embedding_error)
+
+    response = client.post(
+        "/api/policies/ingest?background=true",
+        headers={"Authorization": f"Bearer {_token('org-a')}"},
+        data={"policy_name": "Expense Policy", "version": "v1", "domain": "finance"},
+        files={"file": ("expense-policy.pdf", _pdf(), "application/pdf")},
+    )
+
+    assert response.json()["status"] == "PROCESSING"
+    session.expire_all()
+    version = session.query(PolicyVersion).filter_by(id=response.json()["policy_version_id"]).one()
+    assert version.status == PolicyVersionStatus.FAILED
+    assert version.ingestion_error

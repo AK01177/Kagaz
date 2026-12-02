@@ -158,6 +158,38 @@ function PoliciesContent() {
     setError(null);
     setSuccessMsg(null);
 
+    // Poll the version history until indexing finishes (ACTIVE or FAILED), for up to 15 minutes.
+    const waitForIndexing = async (started: {
+      policy_id: string;
+      policy_version_id: string;
+      version: string;
+      chunk_count: number;
+      status: string;
+      ingestion_error?: string | null;
+    }) => {
+      const deadline = Date.now() + 15 * 60 * 1000;
+      while (Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 3000));
+        try {
+          const res = await fetchWithAuth(`/api/policies/${started.policy_id}/versions`);
+          if (!res.ok) continue; // a transient error must not abandon a job that is still running
+          const versions = await res.json();
+          const current = Array.isArray(versions)
+            ? versions.find((v: { policy_version_id: string }) => v.policy_version_id === started.policy_version_id)
+            : null;
+          if (current && current.status !== "PROCESSING") {
+            return { ...started, ...current };
+          }
+        } catch {
+          // network blip: keep waiting
+        }
+      }
+      return {
+        ...started,
+        ingestion_error: "Indexing is taking longer than expected. Refresh the list to check its status.",
+      };
+    };
+
     const formData = new FormData();
     formData.append("file", uploadFile);
     formData.append("policy_name", policyName.trim());
@@ -167,16 +199,26 @@ function PoliciesContent() {
     if (description) formData.append("description", description.trim());
 
     try {
-      const res = await fetchWithAuth(`/api/policies/ingest`, {
+      // Large policies take minutes to embed, longer than a browser or proxy waits for one
+      // response. The server answers at once with PROCESSING and indexes in the background.
+      const res = await fetchWithAuth(`/api/policies/ingest?background=true`, {
         method: "POST",
         body: formData,
       });
 
-      const data = await res.json().catch(() => null);
+      let data = await res.json().catch(() => null);
 
       if (!res.ok) {
         const msg = apiError(data, `Ingestion failed with status ${res.status}`);
         throw new Error(msg);
+      }
+
+      if (data.status === "PROCESSING") {
+        setSuccessMsg(
+          `'${policyName.trim()}' v${data.version} uploaded. Indexing the policy, this can take a few minutes for long documents...`
+        );
+        data = await waitForIndexing(data);
+        setSuccessMsg(null);
       }
 
       if (data.status !== "ACTIVE") {
