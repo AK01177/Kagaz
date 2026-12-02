@@ -14,7 +14,7 @@ from alembic.config import Config
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 # "IF NOT EXISTS" statements are safe to repeat, so they are left out.
 CREATING = re.compile(
-    r"^\s*(CREATE TABLE (?!IF )\w+|ALTER TABLE \w+ ADD COLUMN \w+|CREATE (?:UNIQUE )?INDEX (?!IF )\w+)",
+    r"^\s*(CREATE TABLE (?!IF )\w+|ALTER TABLE \w+ ADD COLUMN \w+|CREATE (?:UNIQUE )?INDEX (?!IF )\w+|CREATE TYPE \w+)",
     re.MULTILINE,
 )
 
