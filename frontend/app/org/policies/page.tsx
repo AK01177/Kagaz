@@ -46,7 +46,7 @@ function appliesToLabel(documentType?: string | null): string {
 }
 
 function PoliciesContent() {
-  const { fetchWithAuth, activeOrgId, user } = useAuth();
+  const { fetchWithAuth, activeOrgId, user, memberships } = useAuth();
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [policies, setPolicies] = useState<Policy[]>([]);
@@ -76,7 +76,11 @@ function PoliciesContent() {
   const [loadingVersions, setLoadingVersions] = useState<Record<string, boolean>>({});
   const [retryingVersionId, setRetryingVersionId] = useState<string | null>(null);
 
-  const currentOrg = activeOrgId || user?.organization_id || "Enterprise Workspace";
+  const currentOrgId = activeOrgId || user?.organization_id || "";
+  const currentOrg =
+    memberships.find((m) => m.organization_id === currentOrgId)?.organization_name ||
+    currentOrgId ||
+    "Enterprise Workspace";
 
   const loadPolicies = React.useCallback(async () => {
     setLoading(true);
