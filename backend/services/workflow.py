@@ -953,15 +953,15 @@ def _load_ocr_text(document_id: str, storage: Optional[DocumentStorage], db: Opt
     return None
 
 
-def get_review_queue(
+def _review_queue_query(
     db: Session,
     actor: dict,
     *,
     status_filter: Optional[str] = None,
     assigned_to_me: bool = False,
     classification: Optional[str] = None,
-) -> ReviewQueueResponse:
-    """Return documents in the caller's organization that the caller is permitted to review."""
+):
+    """The filtered (unordered) query behind the review queue, shared by the list and its count."""
     actor_id, actor_role = _require_role(actor, REVIEW_QUEUE_CALLER_ROLES, "view the review queue")
     org_id = str(actor["organization_id"])
 
@@ -1016,18 +1016,38 @@ def get_review_queue(
     if classification is not None and classification.strip():
         query = query.filter(Document.classification == classification.strip())
 
+    return query
+
+
+def get_review_queue(
+    db: Session,
+    actor: dict,
+    *,
+    status_filter: Optional[str] = None,
+    assigned_to_me: bool = False,
+    classification: Optional[str] = None,
+) -> ReviewQueueResponse:
+    """Return documents in the caller's organization that the caller is permitted to review."""
+    query = _review_queue_query(
+        db, actor, status_filter=status_filter, assigned_to_me=assigned_to_me, classification=classification
+    )
     docs = query.order_by(Document.workflow_updated_at.desc(), Document.upload_timestamp.desc()).all()
     items = [_to_queue_item(doc) for doc in docs]
     return ReviewQueueResponse(items=items, total=len(items))
 
 
-def get_approval_queue(
+def count_review_queue(db: Session, actor: dict, *, assigned_to_me: bool = False) -> int:
+    """How many documents the review queue holds for the caller, without loading them."""
+    return _review_queue_query(db, actor, assigned_to_me=assigned_to_me).count()
+
+
+def _approval_queue_query(
     db: Session,
     actor: dict,
     *,
     assigned_to_me: bool = False,
-) -> ReviewQueueResponse:
-    """Return documents awaiting human approval that the caller is permitted to decide on."""
+):
+    """The filtered (unordered) query behind the approval queue, shared by the list and its count."""
     actor_id, actor_role = _require_role(actor, APPROVAL_QUEUE_CALLER_ROLES, "view the approval queue")
     org_id = str(actor["organization_id"])
 
@@ -1049,9 +1069,25 @@ def get_approval_queue(
     elif assigned_to_me:
         query = query.filter(Document.assigned_approver_id == actor_id)
 
+    return query
+
+
+def get_approval_queue(
+    db: Session,
+    actor: dict,
+    *,
+    assigned_to_me: bool = False,
+) -> ReviewQueueResponse:
+    """Return documents awaiting human approval that the caller is permitted to decide on."""
+    query = _approval_queue_query(db, actor, assigned_to_me=assigned_to_me)
     docs = query.order_by(Document.workflow_updated_at.desc(), Document.upload_timestamp.desc()).all()
     items = [_to_queue_item(doc) for doc in docs]
     return ReviewQueueResponse(items=items, total=len(items))
+
+
+def count_approval_queue(db: Session, actor: dict, *, assigned_to_me: bool = False) -> int:
+    """How many documents the approval queue holds for the caller, without loading them."""
+    return _approval_queue_query(db, actor, assigned_to_me=assigned_to_me).count()
 
 
 def _review_policy_run(db: Session, run: PolicyValidationRun, role: str) -> ReviewPolicyValidationRunResponse:

@@ -164,6 +164,10 @@ class ReviewQueueResponse(BaseModel):
     total: int
 
 
+class QueueCountResponse(BaseModel):
+    total: int
+
+
 class ReviewExtractionItemResponse(BaseModel):
     field_name: str
     value: str

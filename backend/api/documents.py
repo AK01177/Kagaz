@@ -84,6 +84,40 @@ async def list_documents(
     if db is None:
         raise HTTPException(status_code=503, detail="Document database is unavailable")
 
+    from app.models.document import Document
+
+    query = _visible_documents_query(db, user)
+    documents = query.order_by(Document.upload_timestamp.desc()).limit(limit).all()
+    return {
+        "documents": [
+            {
+                "id": document.id,
+                "document_id": document.id,
+                "filename": document.filename,
+                "created_at": document.upload_timestamp.isoformat() if document.upload_timestamp else None,
+                "category": document.classification,
+                "document_type": document.classification,
+                "confidence": document.classification_confidence,
+                "status": document.status.value if hasattr(document.status, "value") else str(document.status),
+            }
+            for document in documents
+        ]
+    }
+
+
+@router.get("/count")
+async def count_documents(
+    user: Annotated[dict, Depends(require_document_reader)],
+    db: Annotated[Session | None, Depends(get_db)] = None,
+):
+    """How many documents the caller can see in the active workspace, for badges."""
+    if db is None:
+        raise HTTPException(status_code=503, detail="Document database is unavailable")
+    return {"total": _visible_documents_query(db, user).count()}
+
+
+def _visible_documents_query(db: Session, user: dict):
+    """The documents the caller may see, scoped to their organization and role (unordered)."""
     from sqlalchemy import or_
 
     from app.models.document import Document, DocumentStatus
@@ -108,22 +142,7 @@ async def list_documents(
             (Document.assigned_approver_id.is_(None)) & (Document.status == DocumentStatus.PENDING_APPROVAL),
         ))
 
-    documents = query.order_by(Document.upload_timestamp.desc()).limit(limit).all()
-    return {
-        "documents": [
-            {
-                "id": document.id,
-                "document_id": document.id,
-                "filename": document.filename,
-                "created_at": document.upload_timestamp.isoformat() if document.upload_timestamp else None,
-                "category": document.classification,
-                "document_type": document.classification,
-                "confidence": document.classification_confidence,
-                "status": document.status.value if hasattr(document.status, "value") else str(document.status),
-            }
-            for document in documents
-        ]
-    }
+    return query
 
 
 # POST /api/documents — upload a document (BE-07 / DB-03)
