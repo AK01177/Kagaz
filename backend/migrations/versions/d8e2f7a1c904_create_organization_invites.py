@@ -17,13 +17,11 @@ depends_on = None
 
 
 def upgrade() -> None:
-    # `membershiprole` is created by b83f09a12c44 for memberships.  This
-    # table shares that PostgreSQL type, so it must not attempt to create it
-    # again when this migration runs against an existing database.
-    membership_role = postgresql.ENUM(
-        "SUBMITTER", "REVIEWER", "APPROVER", "ORG_ADMIN", "SYSTEM_ADMIN", "COMPLIANCE", "AUDITOR",
-        name="membershiprole",
-        create_type=False,
+    roles = ("SUBMITTER", "REVIEWER", "APPROVER", "ORG_ADMIN", "SYSTEM_ADMIN", "COMPLIANCE", "AUDITOR")
+    # The membershiprole type already exists (created with the memberships table), so on
+    # PostgreSQL reuse it instead of trying to CREATE TYPE again.
+    membership_role = sa.Enum(*roles, name="membershiprole").with_variant(
+        postgresql.ENUM(*roles, name="membershiprole", create_type=False), "postgresql"
     )
     op.create_table(
         "organization_invites",

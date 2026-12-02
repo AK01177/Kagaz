@@ -54,7 +54,7 @@ function validateFile(file: File): string | null {
 
 function DocumentsContent() {
   const router = useRouter();
-  const { fetchWithAuth, user, activeOrgId, isAuthenticated } = useAuth();
+  const { fetchWithAuth, user, activeOrgId, memberships, isAuthenticated } = useAuth();
   const inputRef = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<File | null>(null);
   const [state, setState] = useState<UploadState>("idle");
@@ -66,7 +66,11 @@ function DocumentsContent() {
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState("");
 
-  const currentOrg = activeOrgId || user?.organization_id || "Enterprise Workspace";
+  const currentOrgId = activeOrgId || user?.organization_id || "";
+  const currentOrg =
+    memberships.find((m) => m.organization_id === currentOrgId)?.organization_name ||
+    currentOrgId ||
+    "Enterprise Workspace";
 
   const loadDocuments = useCallback(async () => {
     if (!isAuthenticated) return;

@@ -86,7 +86,7 @@ function EmptyQueueView({ onRefresh }: { onRefresh: () => void }) {
 }
 
 function ReviewContent() {
-  const { fetchWithAuth, activeOrgId, user } = useAuth();
+  const { fetchWithAuth, activeOrgId, user, memberships } = useAuth();
   const [queue, setQueue] = useState<QueueItem[]>([]);
   const [active, setActive] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -109,7 +109,11 @@ function ReviewContent() {
   const [filePreviewFailure, setFilePreviewFailure] = useState<{ documentId: string; message: string } | null>(null);
   const [loadingPreview, setLoadingPreview] = useState(false);
 
-  const currentOrg = activeOrgId || user?.organization_id || "Enterprise Workspace";
+  const currentOrgId = activeOrgId || user?.organization_id || "";
+  const currentOrg =
+    memberships.find((m) => m.organization_id === currentOrgId)?.organization_name ||
+    currentOrgId ||
+    "Enterprise Workspace";
 
   const loadReviewQueue = useCallback(async () => {
     setLoading(true);
@@ -284,6 +288,24 @@ function ReviewContent() {
     };
   }, [activeDocId, fetchWithAuth]);
 
+  // Claim unassigned SUBMITTED documents into IN_REVIEW before submitting for approval or requesting changes.
+  const ensureInReview = async (doc: QueueItem) => {
+    if (doc.state !== "SUBMITTED") return;
+    const payload =
+      user?.role === "REVIEWER" && user?.user_id
+        ? { reviewer_id: user.user_id }
+        : { auto_route: true };
+    const assignRes = await fetchWithAuth(`/api/documents/${doc.id}/assign`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (!assignRes.ok) {
+      const err = await assignRes.json().catch(() => null);
+      throw new Error(apiError(err, "Failed to claim document for review."));
+    }
+  };
+
   // Submit for Approval
   const handleSubmitForApproval = async () => {
     if (!activeDoc) return;
@@ -291,10 +313,12 @@ function ReviewContent() {
     setActionError(null);
 
     try {
+      await ensureInReview(activeDoc);
+
       const res = await fetchWithAuth(`/api/documents/${activeDoc.id}/submit-for-approval`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ auto_route: true, comment: "Reviewed and routed for executive sign-off" }),
+        body: JSON.stringify({ auto_route: false, comment: "Reviewed and routed for executive sign-off" }),
       });
 
       if (!res.ok) {
@@ -321,6 +345,8 @@ function ReviewContent() {
     setActionError(null);
 
     try {
+      await ensureInReview(activeDoc);
+
       const res = await fetchWithAuth(`/api/documents/${activeDoc.id}/request-changes`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },

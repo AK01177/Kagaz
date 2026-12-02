@@ -24,7 +24,7 @@ interface ApprovalQueueItem {
 }
 
 function ApprovalsContent() {
-  const { fetchWithAuth, user, activeOrgId } = useAuth();
+  const { fetchWithAuth, user, activeOrgId, memberships } = useAuth();
   const [items, setItems] = useState<ApprovalQueueItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -37,7 +37,11 @@ function ApprovalsContent() {
   const [commentInput, setCommentInput] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
-  const currentOrg = activeOrgId || user?.organization_id || "Enterprise Workspace";
+  const currentOrgId = activeOrgId || user?.organization_id || "";
+  const currentOrg =
+    memberships.find((m) => m.organization_id === currentOrgId)?.organization_name ||
+    currentOrgId ||
+    "Enterprise Workspace";
 
   const loadApprovalQueue = useCallback(async () => {
     setLoading(true);

@@ -147,10 +147,36 @@ class TestBE08PolicyManagement:
         assert any(p.id == p3.id for p in inactive_list)
 
     def test_schema_validation_guards(self):
-        # Empty name should fail validation
+        from app.schemas.policy import PolicyResponse
+        from app.models.policy import PolicyClassification
+        from datetime import datetime, timezone
+
+        # Empty name should fail validation on create
         with pytest.raises(Exception):
             PolicyCreate(name="", domain="financial", content="content")
 
-        # Empty content should fail validation
+        # Empty content should fail validation on create
         with pytest.raises(Exception):
             PolicyCreate(name="Policy", domain="financial", content="")
+
+        # Response serialization must accept file-ingested policies where content/domain are None
+        now = datetime.now(timezone.utc)
+        resp = PolicyResponse.model_validate(
+            {
+                "id": str(uuid.uuid4()),
+                "organization_id": "org_alpha_123",
+                "name": "Uploaded Policy PDF",
+                "domain": None,
+                "content": None,
+                "description": "x" * 600,
+                "document_type": None,
+                "classification": PolicyClassification.INTERNAL,
+                "current_version": "1.0.0",
+                "is_active": True,
+                "created_by": None,
+                "created_at": now,
+                "updated_at": now,
+            }
+        )
+        assert resp.content is None
+        assert resp.domain is None

@@ -30,7 +30,7 @@ export function SubmitPanel({ documentId, status, reviewerComment, fetchWithAuth
       const res = await fetchWithAuth(`/api/documents/${documentId}/${isResubmit ? "resubmit" : "submit"}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ auto_route: true, comment: note.trim() || undefined }),
+        body: JSON.stringify({ auto_route: false, comment: note.trim() || undefined }),
       });
       const data = await res.json().catch(() => null);
       if (!res.ok) {
