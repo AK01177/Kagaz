@@ -1,6 +1,7 @@
 """Organization / member administration and same-org document privacy."""
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from typing import Iterator
 
 import pytest
@@ -13,6 +14,7 @@ from app.db.base import Base
 from app.db.session import get_db
 from app.models.document import Document, DocumentStatus
 from app.models.membership import Membership, MembershipRole
+from app.models.invite import OrganizationInvite
 from app.models.organization import Organization
 from app.models.user import User
 from main import app
@@ -193,3 +195,64 @@ def test_same_name_gets_unique_slug(client, world, db_session):
                            json={"name": "Twin Co"}).status_code == 201
     slugs = sorted(o.slug for o in db_session.query(Organization).filter(Organization.name == "Twin Co"))
     assert slugs == ["twin-co", "twin-co-2"]
+
+
+def test_org_admin_manages_role_scoped_invite_codes(client, world, db_session):
+    admin_headers = _header("orgadmin", "ORG_ADMIN")
+    created = client.post("/api/admin/invites", headers=admin_headers, json={
+        "role": "REVIEWER", "expires_in_hours": 24, "max_uses": 10,
+    })
+    assert created.status_code == 201, created.text
+    invite = created.json()
+    assert invite["organization_id"] == ORG
+    assert invite["role"] == "REVIEWER"
+    assert invite["code"].startswith("KGZ-")
+
+    listed = client.get("/api/admin/invites", headers=admin_headers)
+    assert listed.status_code == 200
+    assert [row["id"] for row in listed.json()["invites"]] == [invite["id"]]
+
+    assert client.post("/api/admin/invites", headers=_header("sub1", "SUBMITTER"), json={"role": "SUBMITTER"}).status_code == 403
+    assert client.get("/api/admin/invites", headers=_header("sub1", "SUBMITTER")).status_code == 403
+    assert client.delete(f"/api/admin/invites/{invite['id']}", headers=_header("sub1", "SUBMITTER")).status_code == 403
+    assert client.post("/api/admin/invites", headers=admin_headers, json={"role": "SYSTEM_ADMIN"}).status_code == 403
+
+    revoked = client.delete(f"/api/admin/invites/{invite['id']}", headers=admin_headers)
+    assert revoked.status_code == 200
+    assert revoked.json()["is_revoked"] is True
+
+    db_session.add_all([
+        Organization(id="org_other", name="Other", slug="other", is_active=True),
+        User(id="other_admin", email="other@example.test", full_name="Other", is_active=True),
+        Membership(organization_id="org_other", user_id="other_admin", role=MembershipRole.ORG_ADMIN, is_active=True),
+    ])
+    db_session.commit()
+    assert client.delete(f"/api/admin/invites/{invite['id']}", headers=_header("other_admin", "ORG_ADMIN", "org_other")).status_code == 404
+
+
+def test_unonboarded_user_redeems_invite_once_and_invalid_codes_do_not_join(client, world, db_session):
+    admin_headers = _header("orgadmin", "ORG_ADMIN")
+    created = client.post("/api/admin/invites", headers=admin_headers, json={
+        "role": "APPROVER", "expires_in_hours": 24, "max_uses": 1,
+    })
+    assert created.status_code == 201
+    code = created.json()["code"]
+
+    newcomer_headers = _header("newcomer", "SUBMITTER", "none")
+    redeemed = client.post("/api/auth/invites/redeem", headers=newcomer_headers, json={"code": f"  {code.lower()}  "})
+    assert redeemed.status_code == 200, redeemed.text
+    assert redeemed.json()["role"] == "APPROVER"
+    assert client.get("/api/auth/me", headers=newcomer_headers).json()["role"] == "APPROVER"
+    assert client.post("/api/auth/invites/redeem", headers=_header("second_newcomer", "SUBMITTER", "none"), json={"code": code}).status_code == 400
+    assert client.post("/api/auth/invites/redeem", headers=_header("bad_newcomer", "SUBMITTER", "none"), json={"code": "KGZ-NOPE-0000"}).status_code == 400
+
+    revoked = client.post("/api/admin/invites", headers=admin_headers, json={"role": "SUBMITTER", "max_uses": 1}).json()
+    assert client.delete(f"/api/admin/invites/{revoked['id']}", headers=admin_headers).status_code == 200
+    assert client.post("/api/auth/invites/redeem", headers=_header("revoked_newcomer", "SUBMITTER", "none"), json={"code": revoked["code"]}).status_code == 400
+
+    expired = client.post("/api/admin/invites", headers=admin_headers, json={"role": "SUBMITTER", "max_uses": 1}).json()
+    db_session.query(OrganizationInvite).filter(OrganizationInvite.id == expired["id"]).update({
+        "expires_at": datetime.now(timezone.utc) - timedelta(seconds=1),
+    })
+    db_session.commit()
+    assert client.post("/api/auth/invites/redeem", headers=_header("expired_newcomer", "SUBMITTER", "none"), json={"code": expired["code"]}).status_code == 400

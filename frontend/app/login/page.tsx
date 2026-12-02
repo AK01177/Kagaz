@@ -6,6 +6,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { AppShell, Button, Badge, Icon } from "../components/AppShell";
 import { useAuth } from "../context/AuthContext";
 import { supabase } from "../lib/supabase";
+import { homeForRole } from "../lib/roles";
 
 function LoginForm() {
   const router = useRouter();
@@ -19,6 +20,7 @@ function LoginForm() {
     login,
     register,
     createOrganization,
+    redeemInvite,
     logout,
     clearSessionExpiredNotice,
   } = useAuth();
@@ -31,6 +33,8 @@ function LoginForm() {
   // Signed in with Supabase, but this email is in no organization yet: offer to create one.
   const [needsOrg, setNeedsOrg] = useState(false);
   const [orgName, setOrgName] = useState("");
+  const inviteFromUrl = searchParams.get("invite")?.trim().toUpperCase() || "";
+  const [inviteCode, setInviteCode] = useState(inviteFromUrl);
   const redirectParam = searchParams.get("redirect");
   // After signing in, everyone picks an organization first (the picker then opens their home page).
   const pickerPath = redirectParam ? `/org-select?redirect=${encodeURIComponent(redirectParam)}` : "/org-select";
@@ -132,6 +136,17 @@ function LoginForm() {
     router.push(pickerPath);
   }
 
+  async function handleRedeemInvite(e: React.FormEvent) {
+    e.preventDefault();
+    if (!inviteCode.trim()) return;
+    setLoading(true); setNotice(null);
+    const result = await redeemInvite(inviteCode);
+    setLoading(false);
+    if (!result.success) { setNotice({ type: "error", message: result.error || "This invite code is invalid, expired, or has been revoked." }); return; }
+    setNeedsOrg(false);
+    router.push(homeForRole(result.role));
+  }
+
   const roleColor = (role?: string) => {
     switch (role) {
       case "SYSTEM_ADMIN":
@@ -155,11 +170,18 @@ function LoginForm() {
         )}
         <div className="library-card" style={{ marginTop: 0, padding: "24px" }}>
           <span className="eyebrow">ONE LAST STEP</span>
-          <h2 style={{ margin: "6px 0 8px", font: "22px 'Newsreader', serif" }}>Name your organization</h2>
+          <h2 style={{ margin: "6px 0 8px", font: "22px 'Newsreader', serif" }}>Choose how to get started</h2>
           <p style={{ margin: "0 0 16px", fontSize: "12px", color: "var(--muted)", lineHeight: 1.5 }}>
-            Your email isn&apos;t part of any organization yet. Create yours and you&apos;ll be its administrator: you can then add your team, upload policies and start processing documents.
-            If you are joining an existing company instead, ask its admin to add your email, then sign in again.
+            Use an invite code to join an existing organization with the role your administrator selected, or create a new organization and become its administrator.
           </p>
+          {inviteFromUrl && <p style={{ margin: "0 0 14px", padding: "10px 12px", background: "var(--green-bg, #f0fdf4)", color: "var(--green, #15803d)", borderRadius: "5px", fontSize: "12px" }}>You have an invite code ready to redeem after signing in or creating an account.</p>}
+          <form onSubmit={handleRedeemInvite} style={{ display: "flex", flexDirection: "column", gap: "14px", marginBottom: "20px", padding: "14px", border: "1px solid var(--line2, #e0ddd5)", borderRadius: "6px" }}>
+            <span className="eyebrow">JOIN AN EXISTING ORGANIZATION</span>
+            <label style={{ fontSize: "11px", fontWeight: 500 }}>Invite code<input required value={inviteCode} onChange={(e) => setInviteCode(e.target.value.toUpperCase())} placeholder="KGZ-4B9E-12F7" autoComplete="off" style={{ display: "block", width: "100%", height: "36px", marginTop: "6px", border: "1px solid var(--line2, #e0ddd5)", borderRadius: "5px", padding: "0 12px", fontSize: "12px", fontFamily: "'JetBrains Mono', monospace" }} /></label>
+            <Button variant="primary" type="submit" disabled={loading || !inviteCode.trim()}>{loading ? "Joining…" : "Join Organization →"}</Button>
+          </form>
+          <div style={{ borderTop: "1px solid var(--line2, #e0ddd5)", paddingTop: "16px" }}>
+          <span className="eyebrow">OR CREATE A NEW ORGANIZATION</span>
           <form onSubmit={handleCreateOrganization} style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
             <label style={{ fontSize: "11px", fontWeight: 500 }}>
               Organization name
@@ -174,6 +196,7 @@ function LoginForm() {
               <Button variant="primary" type="submit" disabled={loading}>{loading ? "Creating…" : "Create organization"}</Button>
             </div>
           </form>
+          </div>
         </div>
       </div>
     );
@@ -297,6 +320,7 @@ function LoginForm() {
       ) : null}
 
       <div className="library-card" style={{ marginTop: 0, padding: "24px" }}>
+        {inviteFromUrl && <p style={{ margin: "0 0 16px", padding: "10px 12px", background: "var(--green-bg, #f0fdf4)", color: "var(--green, #15803d)", borderRadius: "5px", fontSize: "12px" }}>You have an invite code ready to redeem after signing in or creating an account.</p>}
         <span className="eyebrow">SUPABASE AUTHENTICATION</span>
         <h2 style={{ margin: "6px 0 16px", font: "20px 'Newsreader', serif" }}>
           {isRegistering ? "Create your Kagaz account" : isAuthenticated ? "Sign in with a different account" : "Sign In to Kagaz"}

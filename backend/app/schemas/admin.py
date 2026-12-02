@@ -1,6 +1,7 @@
 """Pydantic schemas for organization-scoped administration endpoints."""
 from __future__ import annotations
 
+from datetime import datetime
 from typing import List, Optional
 
 from pydantic import BaseModel, Field
@@ -58,3 +59,26 @@ class AdminOrganizationCreateRequest(BaseModel):
 
 class AdminOrganizationListResponse(BaseModel):
     organizations: List[AdminOrganizationResponse]
+
+
+class AdminInviteCreateRequest(BaseModel):
+    role: MembershipRole = MembershipRole.SUBMITTER
+    expires_in_hours: Optional[int] = Field(default=168, ge=1, le=8760)
+    max_uses: Optional[int] = Field(default=1, ge=1)
+
+
+class AdminInviteResponse(BaseModel):
+    id: str
+    organization_id: str
+    code: str
+    role: str
+    expires_at: Optional[datetime] = None
+    max_uses: Optional[int] = None
+    uses_count: int
+    is_revoked: bool
+    created_at: datetime
+
+
+class AdminInviteListResponse(BaseModel):
+    organization_id: str
+    invites: List[AdminInviteResponse]

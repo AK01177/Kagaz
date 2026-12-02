@@ -1,6 +1,8 @@
 """Organization-scoped administration API routes protected by RBAC permissions."""
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+import secrets
 from typing import Annotated, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -11,6 +13,7 @@ from api.auth import Permission, require_permission
 from app.crud.organization import unique_slug
 from app.db.session import get_db
 from app.models.membership import Membership, MembershipRole
+from app.models.invite import OrganizationInvite
 from app.models.organization import Organization
 from app.models.user import User
 from app.schemas.admin import (
@@ -21,10 +24,33 @@ from app.schemas.admin import (
     AdminOrganizationListResponse,
     AdminOrganizationResponse,
     AdminUserListResponse,
+    AdminInviteCreateRequest,
+    AdminInviteListResponse,
+    AdminInviteResponse,
 )
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 _ADMIN_MEMBERSHIP_ROLES = (MembershipRole.ORG_ADMIN, MembershipRole.SYSTEM_ADMIN)
+_INVITABLE_ROLES = {
+    MembershipRole.SUBMITTER,
+    MembershipRole.REVIEWER,
+    MembershipRole.APPROVER,
+    MembershipRole.ORG_ADMIN,
+    MembershipRole.SYSTEM_ADMIN,
+}
+
+
+def _invite_response(invite: OrganizationInvite) -> AdminInviteResponse:
+    role = invite.role.value if hasattr(invite.role, "value") else str(invite.role)
+    return AdminInviteResponse(
+        id=invite.id, organization_id=invite.organization_id, code=invite.code, role=role,
+        expires_at=invite.expires_at, max_uses=invite.max_uses, uses_count=invite.uses_count,
+        is_revoked=bool(invite.is_revoked), created_at=invite.created_at,
+    )
+
+
+def _new_invite_code() -> str:
+    return f"KGZ-{secrets.token_hex(2).upper()}-{secrets.token_hex(2).upper()}"
 
 
 def _require_db(db: Optional[Session]) -> Session:
@@ -58,6 +84,76 @@ def _enforce_target_org(identity: dict, requested_org_id: Optional[str]) -> str:
             },
         )
     return active_org
+
+
+@router.post("/invites", response_model=AdminInviteResponse, status_code=201)
+def create_organization_invite(
+    payload: AdminInviteCreateRequest,
+    identity: Annotated[dict, Depends(require_permission(Permission.ADMIN_USERS_MANAGE))],
+    db: Annotated[Optional[Session], Depends(get_db)] = None,
+) -> AdminInviteResponse:
+    """Generate a role-scoped invite for the caller's active organization."""
+    session = _require_db(db)
+    org_id = _enforce_target_org(identity, None)
+    caller_role = str(identity.get("role") or "").upper()
+    if payload.role not in _INVITABLE_ROLES:
+        raise HTTPException(status_code=422, detail={
+            "code": "INVITE_ROLE_NOT_ALLOWED", "message": "This role cannot be assigned through an invite code.",
+        })
+    if payload.role == MembershipRole.SYSTEM_ADMIN and caller_role != "SYSTEM_ADMIN":
+        raise HTTPException(status_code=403, detail={
+            "code": "SYSTEM_ADMIN_REQUIRED", "message": "Only a system administrator may grant SYSTEM_ADMIN.",
+        })
+
+    expires_at = (
+        datetime.now(timezone.utc) + timedelta(hours=payload.expires_in_hours)
+        if payload.expires_in_hours is not None else None
+    )
+    # The unique index remains the final collision guard; retries make a random collision transparent.
+    for _ in range(5):
+        code = _new_invite_code()
+        if not session.query(OrganizationInvite.id).filter(OrganizationInvite.code == code).first():
+            invite = OrganizationInvite(
+                organization_id=org_id, code=code, role=payload.role, created_by=identity["sub"],
+                expires_at=expires_at, max_uses=payload.max_uses,
+            )
+            session.add(invite)
+            session.commit()
+            session.refresh(invite)
+            return _invite_response(invite)
+    raise HTTPException(status_code=503, detail={"code": "INVITE_CREATION_FAILED", "message": "Could not create an invite code. Try again."})
+
+
+@router.get("/invites", response_model=AdminInviteListResponse)
+def list_organization_invites(
+    identity: Annotated[dict, Depends(require_permission(Permission.ADMIN_USERS_READ))],
+    db: Annotated[Optional[Session], Depends(get_db)] = None,
+) -> AdminInviteListResponse:
+    session = _require_db(db)
+    org_id = _enforce_target_org(identity, None)
+    invites = session.query(OrganizationInvite).filter(
+        OrganizationInvite.organization_id == org_id
+    ).order_by(OrganizationInvite.created_at.desc()).all()
+    return AdminInviteListResponse(organization_id=org_id, invites=[_invite_response(invite) for invite in invites])
+
+
+@router.delete("/invites/{invite_id}", response_model=AdminInviteResponse)
+def revoke_organization_invite(
+    invite_id: str,
+    identity: Annotated[dict, Depends(require_permission(Permission.ADMIN_USERS_MANAGE))],
+    db: Annotated[Optional[Session], Depends(get_db)] = None,
+) -> AdminInviteResponse:
+    session = _require_db(db)
+    org_id = _enforce_target_org(identity, None)
+    invite = session.query(OrganizationInvite).filter(
+        OrganizationInvite.id == invite_id, OrganizationInvite.organization_id == org_id
+    ).first()
+    if invite is None:
+        raise HTTPException(status_code=404, detail={"code": "INVITE_NOT_FOUND", "message": "Invite code not found."})
+    invite.is_revoked = True
+    session.commit()
+    session.refresh(invite)
+    return _invite_response(invite)
 
 
 @router.get("/organization", response_model=AdminOrganizationResponse)
