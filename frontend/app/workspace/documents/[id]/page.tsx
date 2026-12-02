@@ -33,6 +33,7 @@ function DocumentDetailsContent(props: {
     showOverride,
     setShowOverride,
     rerunning,
+    rerunError,
     filePreviewUrl,
     filePreviewError,
     validationRun,
@@ -44,6 +45,8 @@ function DocumentDetailsContent(props: {
     questionInput,
     setQuestionInput,
     queryingAssistant,
+    insights,
+    loadingInsights,
     runValidation,
     rerunExtraction,
     refreshAuditTrail,
@@ -120,6 +123,8 @@ function DocumentDetailsContent(props: {
         categoryName={categoryName}
         approved={document.status === "APPROVED"}
         rerunning={rerunning}
+        rerunError={rerunError}
+        canReview={user?.role === "REVIEWER"}
         onRerunExtraction={rerunExtraction}
         onOpenOverride={() => setShowOverride(true)}
       />
@@ -207,7 +212,10 @@ function DocumentDetailsContent(props: {
           filePreviewUrl={filePreviewUrl}
           filePreviewError={filePreviewError}
           validationRun={validationRun}
+          insights={insights}
+          loadingInsights={loadingInsights}
           onNavigateToValidation={() => setActiveTab("validation")}
+          onNavigateToAssistant={() => setActiveTab("assistant")}
         />
       )}
 
@@ -233,6 +241,8 @@ function DocumentDetailsContent(props: {
           messages={messages}
           questionInput={questionInput}
           queryingAssistant={queryingAssistant}
+          insights={insights}
+          loadingInsights={loadingInsights}
           onQuestionInputChange={setQuestionInput}
           onAskAssistant={handleAskAssistant}
         />

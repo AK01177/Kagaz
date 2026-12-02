@@ -131,7 +131,7 @@ def classify_document(text: str) -> ClassificationResult:
             headers={
                 "Authorization": f"Bearer {api_key}",
                 "Content-Type": "application/json",
-                "HTTP-Referer": "http://localhost:3000",
+                "HTTP-Referer": os.environ.get("APP_URL", "http://localhost:3000"),
                 "X-OpenRouter-Title": "Kagaz",
             },
             json={

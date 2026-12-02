@@ -76,3 +76,22 @@ export interface AssistantMessage {
   limitation?: string | null;
   confidence?: number | null;
 }
+
+export interface ApplicablePolicyBrief {
+  id: string;
+  name: string;
+  version?: string | null;
+  domain?: string | null;
+}
+
+export interface DocumentInsights {
+  document_id: string;
+  document_type: string;
+  overview: string;
+  key_points: string[];
+  has_applicable_policies: boolean;
+  applicable_policies: ApplicablePolicyBrief[];
+  policy_status_note: string;
+  suggested_questions: string[];
+  generated_by: string;
+}

@@ -15,6 +15,7 @@ Frontend on **Vercel**, backend on **Render**, with **Supabase** (Auth + Postgre
 | `CORS_ALLOWED_ORIGINS` | your Vercel URL, `https://...` only |
 | `S3_DOCUMENT_BUCKET`, `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | from step 2 |
 | `OPENROUTER_API_KEY`, `GEMINI_API_KEY` | AI features |
+| `APP_URL` | your Vercel URL (referrer sent to OpenRouter) |
 
    Migrations (`alembic upgrade head`) run automatically on every start.
 4. **Vercel** – import the repo, set *Root Directory* to `frontend`, and add:
@@ -29,6 +30,7 @@ Frontend on **Vercel**, backend on **Render**, with **Supabase** (Auth + Postgre
 - Never run `python -m app.db.seed_demo` in production (it creates known-password accounts). Create the first system admin by hand in Supabase + the `users`/`memberships` tables.
 - Never commit `.env` files. Keep the S3 bucket private.
 - A revoked or logged-out token can still work for up to `TOKEN_CACHE_TTL_SECONDS` (60 s) when Redis is on.
+- Redis also caches roles and organizations. Changes made in the app apply at once; changes made directly in the database apply within 60 s.
 
 ## 4. Run everything locally with Docker
 ```

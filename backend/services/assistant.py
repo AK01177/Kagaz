@@ -32,12 +32,18 @@ from services.document_access import can_view_document
 from services.policy_visibility import visible_policy_run
 from app.models.document import Document
 from app.models.extraction import Extraction
-from app.models.policy import Policy, PolicyChunk, PolicyVersion
+from app.models.policy import Policy, PolicyChunk, PolicyVersion, PolicyVersionStatus
 from app.models.policy_validation import PolicyValidationRun
-from app.schemas.assistant import AssistantQueryResponse, AssistantSourceReference
+from app.schemas.assistant import (
+    ApplicablePolicyBrief,
+    AssistantQueryResponse,
+    AssistantSourceReference,
+    DocumentInsightsResponse,
+)
 from services.llm import LLMServiceError, chat_json
 from services.policy_retrieval import (
     EmbeddingServiceError,
+    PolicyScope,
     create_query_embedding,
     retrieve_policy_evidence,
     search_policies_by_keywords,
@@ -484,4 +490,347 @@ def _grounded_heuristic_fallback(
         is_grounded=False,
         limitation="The question asks for information not present in the document extractions or applicable policies.",
         confidence=0.0,
+    )
+
+
+INSIGHTS_SYSTEM_PROMPT = (
+    "You are an intelligent document analysis assistant for an enterprise document platform. "
+    "Given a document's filename, classification, extracted fields, OCR text excerpt, and any applicable organization "
+    "policies (with optional validation findings), produce a helpful structured summary and suggested questions for the user.\n"
+    "Rules:\n"
+    "1. Always summarize what the document is about clearly in plain language, even if NO organization policies are provided.\n"
+    "2. Base every statement strictly on the supplied document data and policy context; do not invent numbers or facts.\n"
+    "3. If applicable policies exist, explain what they check for this document in policy_status_note. If none exist, state clearly "
+    "that no active organization policies are configured for this document type yet.\n"
+    "4. Generate 4 concise, practical suggested_questions tailored to THIS document and any applicable policies so a user "
+    "who does not know the policy can click them to interpret the document and its policy requirements.\n"
+    "Return valid JSON with keys:\n"
+    "- overview: string (2-3 sentence summary of what the document is about)\n"
+    "- key_points: list of 3-5 short strings highlighting the main facts from the document\n"
+    "- policy_status_note: string (1-2 sentences on applicable policies or their absence)\n"
+    "- suggested_questions: list of 3-5 tailored questions\n"
+)
+
+
+def _fetch_applicable_policies(
+    db: Session,
+    *,
+    org_id: str,
+    role: str,
+    document_type: Optional[str],
+) -> tuple[list[ApplicablePolicyBrief], list[dict[str, str]]]:
+    """Return active organization policies applicable to this document, respecting role scope."""
+    scope = PolicyScope(
+        organization_id=org_id,
+        role=role,
+        document_type=document_type,
+    )
+    rows = (
+        db.query(Policy, PolicyVersion)
+        .join(PolicyVersion, PolicyVersion.policy_id == Policy.id)
+        .filter(*scope.policy_conditions(), PolicyVersion.status == PolicyVersionStatus.ACTIVE)
+        .order_by(Policy.name.asc())
+        .limit(8)
+        .all()
+    )
+
+    briefs: list[ApplicablePolicyBrief] = []
+    snippets: list[dict[str, str]] = []
+    for policy, version in rows:
+        briefs.append(
+            ApplicablePolicyBrief(
+                id=policy.id,
+                name=policy.name,
+                version=version.version,
+                domain=policy.domain,
+            )
+        )
+        chunks = (
+            db.query(PolicyChunk)
+            .filter(PolicyChunk.policy_version_id == version.id)
+            .order_by(PolicyChunk.chunk_index.asc())
+            .limit(2)
+            .all()
+        )
+        for chunk in chunks:
+            snippets.append(
+                {
+                    "policy_name": policy.name,
+                    "version": version.version,
+                    "section": chunk.section or "General",
+                    "excerpt": chunk.content[:350],
+                }
+            )
+    return briefs, snippets
+
+
+def _build_deterministic_insights(
+    *,
+    document: Document,
+    extractions: list[Extraction],
+    applicable_policies: list[ApplicablePolicyBrief],
+    validation_run: Optional[PolicyValidationRun],
+    validation_findings: list[dict],
+) -> DocumentInsightsResponse:
+    """Build a factual structured summary, policy check note, and tailored questions without an LLM."""
+    doc_type = (document.classification or "Unclassified Document").replace("_", " ").title()
+    field_map = {ext.field_name: ext.value for ext in extractions}
+
+    # 1. Structured overview (always describes what the document is about)
+    if extractions:
+        highlight_pairs = [
+            f"{ext.field_name.replace('_', ' ')}: {ext.value}"
+            for ext in extractions[:3]
+        ]
+        overview = (
+            f"'{document.filename}' is classified as {doc_type} (status: {document.status.value}). "
+            f"Key extracted details include {'; '.join(highlight_pairs)}."
+        )
+    elif isinstance(document.metadata_json, dict) and str(document.metadata_json.get("ocr_text") or "").strip():
+        raw_ocr = str(document.metadata_json.get("ocr_text") or "").strip()
+        preview = " ".join(raw_ocr.split())[:220]
+        overview = (
+            f"'{document.filename}' is classified as {doc_type} (status: {document.status.value}). "
+            f"Extracted text begins with: \"{preview}{'...' if len(raw_ocr) > 220 else ''}\""
+        )
+    else:
+        overview = (
+            f"'{document.filename}' is stored as {doc_type} (status: {document.status.value}). "
+            "Run or re-run extraction to populate structured fields from this file."
+        )
+
+    # 2. Key points
+    key_points: list[str] = []
+    for ext in extractions[:4]:
+        conf_pct = f" ({round(ext.confidence * 100)}% confidence)" if ext.confidence is not None else ""
+        key_points.append(f"{ext.field_name.replace('_', ' ').title()}: {ext.value}{conf_pct}")
+
+    low_conf = [ext for ext in extractions if ext.confidence is not None and ext.confidence < 0.75]
+    if low_conf:
+        names = ", ".join(ext.field_name.replace("_", " ") for ext in low_conf[:3])
+        key_points.append(f"Fields needing closer review due to lower confidence: {names}.")
+
+    if not key_points:
+        key_points.append(f"Document classification: {doc_type}.")
+        key_points.append(f"Current workflow status: {document.status.value}.")
+
+    # 3. Proactive policy status note
+    if validation_run:
+        policy_status_note = (
+            f"Policy check status is {validation_run.status}: {validation_run.summary}"
+        )
+    elif applicable_policies:
+        names = ", ".join(p.name for p in applicable_policies[:3])
+        policy_status_note = (
+            f"{len(applicable_policies)} active organization "
+            f"{'policy applies' if len(applicable_policies) == 1 else 'policies apply'} to this document ({names}). "
+            "Ask the assistant below or run Policy Validation to check compliance."
+        )
+    else:
+        policy_status_note = (
+            "No active organization policies are configured for this document type yet. "
+            "You can still review the structured summary and ask questions about the document's contents."
+        )
+
+    # 4. Tailored suggested questions based on actual document fields + applicable policies
+    suggested_questions: list[str] = []
+    if extractions:
+        first_field = extractions[0].field_name.replace("_", " ")
+        suggested_questions.append(
+            f"What does this document say about {first_field} and its other extracted fields?"
+        )
+        if len(extractions) > 1:
+            second_field = extractions[1].field_name.replace("_", " ")
+            suggested_questions.append(
+                f"Can you summarize the key details around {first_field} and {second_field}?"
+            )
+    else:
+        suggested_questions.append(
+            f"What is the current classification and workflow status of {document.filename}?"
+        )
+
+    if applicable_policies:
+        first_policy = applicable_policies[0].name
+        suggested_questions.append(
+            f"How does this document align with the '{first_policy}' policy?"
+        )
+        if validation_findings:
+            flagged = [f for f in validation_findings if f.get("status") in {"FAIL", "NEEDS_HUMAN_REVIEW", "FLAG"}]
+            if flagged:
+                suggested_questions.append(
+                    f"Why was '{flagged[0].get('requirement', 'this requirement')}' flagged during policy validation?"
+                )
+            else:
+                suggested_questions.append(
+                    "Are there any missing details or potential policy concerns in this document?"
+                )
+        else:
+            suggested_questions.append(
+                f"What requirements in '{first_policy}' should I verify before submitting this document?"
+            )
+    else:
+        suggested_questions.append(
+            "What are the main facts, entities, or figures extracted from this document?"
+        )
+        if low_conf:
+            suggested_questions.append(
+                f"Which extracted fields have lower confidence and should be double-checked?"
+            )
+        else:
+            suggested_questions.append(
+                f"Are there any missing details in {document.filename} I should review?"
+            )
+
+    # Deduplicate while preserving order
+    deduped_questions = list(dict.fromkeys(suggested_questions))[:4]
+    if not field_map and not applicable_policies and len(deduped_questions) < 3:
+        deduped_questions.append("What is this document about based on its classification and status?")
+
+    return DocumentInsightsResponse(
+        document_id=document.id,
+        document_type=doc_type,
+        overview=overview,
+        key_points=key_points,
+        has_applicable_policies=len(applicable_policies) > 0,
+        applicable_policies=applicable_policies,
+        policy_status_note=policy_status_note,
+        suggested_questions=deduped_questions,
+        generated_by="structured_fallback",
+    )
+
+
+def get_document_insights(
+    db: Session,
+    document_id: str,
+    actor: dict,
+) -> DocumentInsightsResponse:
+    """
+    Generate a structured document summary (always available, even without policies),
+    check applicable organization policies, and provide tailored suggested questions.
+    """
+    org_id = str(actor.get("organization_id") or "").strip()
+    actor_role = str(actor.get("role") or "SUBMITTER").strip().upper()
+
+    doc = (
+        db.query(Document)
+        .filter(Document.id == document_id, Document.organization_id == org_id)
+        .first()
+    )
+    document = check_document_access(doc, actor)
+
+    extractions = (
+        db.query(Extraction)
+        .filter(Extraction.document_id == document.id)
+        .order_by(Extraction.field_name.asc())
+        .all()
+    )
+
+    latest_val = (
+        db.query(PolicyValidationRun)
+        .filter(
+            PolicyValidationRun.document_id == document.id,
+            PolicyValidationRun.organization_id == org_id,
+        )
+        .order_by(PolicyValidationRun.created_at.desc())
+        .first()
+    )
+    validation_findings = (
+        visible_policy_run(db, latest_val, actor_role)["findings"] if latest_val else []
+    )
+
+    applicable_policies, policy_snippets = _fetch_applicable_policies(
+        db,
+        org_id=org_id,
+        role=actor_role,
+        document_type=document.classification,
+    )
+
+    fallback = _build_deterministic_insights(
+        document=document,
+        extractions=extractions,
+        applicable_policies=applicable_policies,
+        validation_run=latest_val,
+        validation_findings=validation_findings,
+    )
+
+    ocr_text = str((document.metadata_json or {}).get("ocr_text") or "") if isinstance(document.metadata_json, dict) else ""
+    has_content = bool(extractions or ocr_text.strip())
+    if not has_content:
+        return fallback
+
+    context = {
+        "document": {
+            "filename": document.filename,
+            "classification": document.classification or "Unclassified",
+            "status": document.status.value,
+            "ocr_excerpt": ocr_text[:2200],
+        },
+        "extracted_fields": [
+            {
+                "field": ext.field_name,
+                "value": ext.value,
+                "confidence": ext.confidence,
+            }
+            for ext in extractions[:20]
+        ],
+        "applicable_policies": [
+            {"name": p.name, "version": p.version, "domain": p.domain}
+            for p in applicable_policies
+        ],
+        "policy_excerpts": policy_snippets[:6],
+        "latest_validation": (
+            {
+                "status": latest_val.status,
+                "summary": latest_val.summary,
+                "findings": [
+                    {"status": f.get("status"), "requirement": f.get("requirement")}
+                    for f in validation_findings[:6]
+                ],
+            }
+            if latest_val
+            else None
+        ),
+    }
+
+    try:
+        raw = chat_json(INSIGHTS_SYSTEM_PROMPT, json.dumps(context))
+    except LLMServiceError as exc:
+        logger.warning("Insights model unavailable (%s); using deterministic summary", exc)
+        return fallback
+
+    overview = raw.get("overview")
+    if not isinstance(overview, str) or not overview.strip():
+        return fallback
+
+    raw_points = raw.get("key_points")
+    key_points = (
+        [str(p).strip() for p in raw_points if isinstance(p, str) and p.strip()][:5]
+        if isinstance(raw_points, list)
+        else []
+    ) or fallback.key_points
+
+    raw_policy_note = raw.get("policy_status_note")
+    policy_status_note = (
+        raw_policy_note.strip()
+        if isinstance(raw_policy_note, str) and raw_policy_note.strip()
+        else fallback.policy_status_note
+    )
+
+    raw_questions = raw.get("suggested_questions")
+    suggested_questions = (
+        [str(q).strip() for q in raw_questions if isinstance(q, str) and q.strip()][:5]
+        if isinstance(raw_questions, list)
+        else []
+    ) or fallback.suggested_questions
+
+    return DocumentInsightsResponse(
+        document_id=document.id,
+        document_type=fallback.document_type,
+        overview=overview.strip(),
+        key_points=key_points,
+        has_applicable_policies=len(applicable_policies) > 0,
+        applicable_policies=applicable_policies,
+        policy_status_note=policy_status_note,
+        suggested_questions=suggested_questions,
+        generated_by="ai",
     )

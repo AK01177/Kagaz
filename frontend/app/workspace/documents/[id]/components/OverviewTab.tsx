@@ -3,7 +3,7 @@
 import React from "react";
 import { Button, Badge, Icon } from "../../../../components/AppShell";
 import { DocumentRecord, formatFileSize } from "@/app/classification";
-import { PolicyValidationRun } from "../types";
+import { DocumentInsights, PolicyValidationRun } from "../types";
 
 function DynamicDocumentStage({
   docType,
@@ -177,7 +177,10 @@ interface OverviewTabProps {
   filePreviewUrl: string | null;
   filePreviewError: string | null;
   validationRun: PolicyValidationRun | null;
+  insights: DocumentInsights | null;
+  loadingInsights: boolean;
   onNavigateToValidation: () => void;
+  onNavigateToAssistant: () => void;
 }
 
 export function OverviewTab({
@@ -190,7 +193,10 @@ export function OverviewTab({
   filePreviewUrl,
   filePreviewError,
   validationRun,
+  insights,
+  loadingInsights,
   onNavigateToValidation,
+  onNavigateToAssistant,
 }: OverviewTabProps) {
   return (
     <>
@@ -349,17 +355,71 @@ export function OverviewTab({
             )}
           </div>
 
+          {/* AI Structured Document Summary (always shown, even when no policies exist) */}
+          <div className="policy-card" style={{ marginBottom: "14px", borderLeft: "3px solid var(--brand)" }}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                <Icon name="file" />
+                <b>AI Structured Document Summary</b>
+              </div>
+              <Badge tone="violet">{insights?.document_type || categoryName}</Badge>
+            </div>
+            {loadingInsights && !insights ? (
+              <p>Generating structured summary of this document...</p>
+            ) : (
+              <>
+                <p>
+                  {insights?.overview ||
+                    `This document (${document.filename}) is classified as ${categoryName} with ${fieldList.length} extracted field(s).`}
+                </p>
+                {insights?.key_points && insights.key_points.length > 0 && (
+                  <ul style={{ margin: "10px 0 0", paddingLeft: "18px", fontSize: "12px", color: "var(--secondary)", lineHeight: 1.6 }}>
+                    {insights.key_points.map((point, idx) => (
+                      <li key={idx}>{point}</li>
+                    ))}
+                  </ul>
+                )}
+                {insights?.applicable_policies && insights.applicable_policies.length > 0 && (
+                  <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", marginTop: "10px" }}>
+                    {insights.applicable_policies.map((p) => (
+                      <span
+                        key={p.id}
+                        style={{
+                          fontSize: "10px",
+                          background: "var(--brand-surface)",
+                          color: "var(--brand)",
+                          border: "1px solid var(--brand-border)",
+                          padding: "2px 8px",
+                          borderRadius: "999px",
+                          fontWeight: 600,
+                        }}
+                      >
+                        Policy: {p.name}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </>
+            )}
+            <div style={{ marginTop: "14px", display: "flex", gap: "10px", flexWrap: "wrap" }}>
+              <Button variant="ghost" onClick={onNavigateToAssistant}>
+                Ask AI Assistant &amp; Suggested Questions →
+              </Button>
+            </div>
+          </div>
+
           {/* Policy Clearance Card */}
           <div className="policy-card">
             <div>
               <Icon name="shield" />
               <b>Policy Compliance Summary</b>
               <Badge tone={validationRun?.status === "PASS" ? "green" : validationRun?.status === "FAIL" ? "red" : "amber"}>
-                {validationRun?.status || "NOT RUN"}
+                {validationRun?.status || (insights?.has_applicable_policies ? "READY TO CHECK" : "NO POLICIES")}
               </Badge>
             </div>
             <p>
               {validationRun?.summary ||
+                insights?.policy_status_note ||
                 "No policy validation run is available for this document yet."}
             </p>
             <div style={{ marginTop: "14px" }}>
