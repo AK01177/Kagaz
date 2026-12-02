@@ -3,7 +3,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, UploadFile
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
@@ -85,6 +85,7 @@ def _ingest_uploaded_policy(
     identity: dict,
     db: Session | None,
     description: str | None = None,
+    defer_indexing: bool = False,
 ) -> PolicyIngestionResponse:
     if db is None:
         raise HTTPException(503, detail={
@@ -224,6 +225,10 @@ def _ingest_uploaded_policy(
             "message": "The policy ingestion request could not be recorded.",
         })
 
+    if defer_indexing:
+        # The caller indexes in the background; the version stays PROCESSING until it finishes.
+        return _ingestion_response(policy, version, source, 0)
+
     chunk_count = ingest_policy_version(
         db,
         policy,
@@ -236,8 +241,40 @@ def _ingest_uploaded_policy(
     return _ingestion_response(policy, version, source, chunk_count)
 
 
+def _index_in_background(
+    bind, policy_id: str, version_id: str, filename: str, organization_id: str
+) -> None:
+    """Embed and activate a stored policy version after the upload request has returned.
+
+    Embedding a long policy can take minutes when the provider rate limits, which is longer
+    than browsers and proxies wait for a response. Uses its own session because the request's
+    session is closed by then. Failures are recorded on the version by `ingest_policy_version`.
+    """
+    with Session(bind=bind, autoflush=False) as db:
+        policy = db.get(Policy, policy_id)
+        version = db.get(PolicyVersion, version_id)
+        if policy is None or version is None:
+            return
+        try:
+            ingest_policy_version(
+                db,
+                policy,
+                version,
+                filename,
+                get_policy_storage(),
+                expected_organization_id=organization_id,
+            )
+        except Exception:
+            logger.error("Background policy ingestion crashed")
+
+
 @router.post("/ingest", response_model=PolicyIngestionResponse, status_code=201)
 async def ingest(
+    background_tasks: BackgroundTasks,
+    background: bool = Query(
+        default=False,
+        description="Return immediately with status PROCESSING and index in the background.",
+    ),
     file: UploadFile = File(...),
     policy_name: str = Form(..., max_length=255),
     version: str = Form(..., max_length=50),
@@ -250,7 +287,7 @@ async def ingest(
 ):
     """Submit a policy file (PDF, DOCX or TXT) for extraction, chunking and vector indexing."""
     try:
-        return await run_in_threadpool(
+        result = await run_in_threadpool(
             _ingest_uploaded_policy,
             file,
             policy_name,
@@ -261,9 +298,20 @@ async def ingest(
             identity,
             db,
             description,
+            background,
         )
     finally:
         await file.close()
+    if background:
+        background_tasks.add_task(
+            _index_in_background,
+            db.get_bind(),
+            result.policy_id,
+            result.policy_version_id,
+            result.source_filename or "",
+            identity["organization_id"],
+        )
+    return result
 
 
 @router.get("/{policy_id}/versions", response_model=list[PolicyVersionSummary])
