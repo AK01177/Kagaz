@@ -48,8 +48,8 @@ function DashboardContent() {
     try {
       const [docsRes, reviewRes, approvalRes] = await Promise.allSettled([
         fetchWithAuth("/api/documents"),
-        fetchWithAuth("/api/documents/workflow/review-queue"),
-        fetchWithAuth("/api/documents/workflow/approval-queue"),
+        fetchWithAuth("/api/documents/workflow/review-queue/count"),
+        fetchWithAuth("/api/documents/workflow/approval-queue/count"),
       ]);
 
       let docsList: Array<{
@@ -74,8 +74,7 @@ function DashboardContent() {
       let reviewCount = 0;
       if (reviewRes.status === "fulfilled" && reviewRes.value.ok) {
         const revData = await reviewRes.value.json().catch(() => ({}));
-        const items = revData?.items || (Array.isArray(revData) ? revData : []);
-        reviewCount = items.length;
+        reviewCount = typeof revData?.total === "number" ? revData.total : 0;
         setReviewQueueCount(reviewCount);
       } else {
         setReviewQueueCount(0);
@@ -84,8 +83,7 @@ function DashboardContent() {
       let approvalCount = 0;
       if (approvalRes.status === "fulfilled" && approvalRes.value.ok) {
         const appData = await approvalRes.value.json().catch(() => ({}));
-        const items = appData?.items || (Array.isArray(appData) ? appData : []);
-        approvalCount = items.length;
+        approvalCount = typeof appData?.total === "number" ? appData.total : 0;
         setApprovalQueueCount(approvalCount);
       } else {
         setApprovalQueueCount(0);

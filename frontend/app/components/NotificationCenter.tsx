@@ -102,12 +102,18 @@ export function NotificationCenter({
     const timer = setTimeout(() => {
       loadNotifications();
     }, 0);
+    // Poll only while the tab is visible, and catch up as soon as it becomes visible again.
     const interval = setInterval(() => {
-      loadNotifications();
+      if (!document.hidden) loadNotifications();
     }, 30000);
+    const onVisible = () => {
+      if (!document.hidden) loadNotifications();
+    };
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       clearTimeout(timer);
       clearInterval(interval);
+      document.removeEventListener("visibilitychange", onVisible);
     };
   }, [loadNotifications]);
 

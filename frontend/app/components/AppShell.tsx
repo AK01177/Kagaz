@@ -278,10 +278,11 @@ export function Sidebar() {
   const [orgSwitchError, setOrgSwitchError] = useState<string | null>(null);
 
   const userRole = user?.role || "GUEST";
+  // Count endpoints return just a number, so the badge no longer downloads whole lists.
   const countUrl: Record<string, string> = {
-    SUBMITTER: "/api/documents",
-    REVIEWER: "/api/documents/workflow/review-queue",
-    APPROVER: "/api/documents/workflow/approval-queue",
+    SUBMITTER: "/api/documents/count",
+    REVIEWER: "/api/documents/workflow/review-queue/count",
+    APPROVER: "/api/documents/workflow/approval-queue/count",
   };
 
   useEffect(() => {
@@ -291,8 +292,7 @@ export function Sidebar() {
     fetchWithAuth(url)
       .then(async (res) => {
         const data = res.ok ? await res.json().catch(() => null) : null;
-        const list = Array.isArray(data) ? data : data?.documents || data?.items || [];
-        if (isMounted) setBadgeCount(list.length);
+        if (isMounted) setBadgeCount(typeof data?.total === "number" ? data.total : 0);
       })
       .catch(() => isMounted && setBadgeCount(0));
     return () => {
