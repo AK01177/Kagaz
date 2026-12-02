@@ -21,9 +21,14 @@ def no_real_embedding_calls(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def no_real_redis(monkeypatch):
-    """Tests must not use a Redis server from the local .env. Cache tests supply a fake one."""
-    monkeypatch.delenv("REDIS_URL", raising=False)
+def no_real_services(monkeypatch):
+    """Tests must never use the Redis server or the S3 buckets named in the local .env.
+
+    Cache tests supply a fake Redis, and S3 tests use moto with their own settings.
+    """
+    for name in ("REDIS_URL", "S3_DOCUMENT_BUCKET", "S3_POLICY_BUCKET", "AWS_ACCESS_KEY_ID",
+                 "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_REGION", "AWS_DEFAULT_REGION"):
+        monkeypatch.delenv(name, raising=False)
 
 
 @pytest.fixture
