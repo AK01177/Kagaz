@@ -20,7 +20,7 @@ export function ProtectedRoute({
 }: ProtectedRouteProps) {
   const router = useRouter();
   const pathname = usePathname();
-  const { isAuthenticated, isLoading, orgConfirmed, sessionExpired, user, logout } = useAuth();
+  const { isAuthenticated, isLoading, orgConfirmed, sessionExpired, user, activeOrgId, memberships, logout } = useAuth();
 
   useEffect(() => {
     if (!isLoading) {
@@ -207,7 +207,12 @@ export function ProtectedRoute({
                 <p style={{ margin: 0, fontSize: "12px", color: "var(--muted, #666)", lineHeight: 1.5 }}>
                   Your account is authenticated as <b>{user.name}</b> with role{" "}
                   <Badge tone="violet">{user.role}</Badge> in organization{" "}
-                  <code>{user.organization_id}</code>. This section requires one of the following roles:
+                  <b>
+                    {memberships.find((m) => m.organization_id === (activeOrgId || user.organization_id))?.organization_name ||
+                      activeOrgId ||
+                      user.organization_id}
+                  </b>
+                  . This section requires one of the following roles:
                 </p>
               </div>
             </div>
