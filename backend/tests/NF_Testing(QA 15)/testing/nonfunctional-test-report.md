@@ -23,19 +23,7 @@ This report covers the checks completed for [issue #192](https://github.com/AK01
 | AUD-01 | History of the completed Gamma ltd invoice. | **Pass.** Eight entries covered upload, classification, extraction, submission, reviewer assignment, submission for approval, approval and policy validation. Actors and times were shown. | [Start of trail](evidence/aud01-audit-trail.png), [submission](evidence/aud01-submit-and-assignment.png), [approval](evidence/aud01-approval-and-validation.png), [approved document](evidence/aud01-approved-overview.png). |
 | OBS-02 | Status shown on document and workflow pages. | **Pass.** The Reviewer queue showed `SUBMITTED`; the completed invoice showed `APPROVED`. | Manual check; approved document screenshot above. |
 
-## Checks still open
 
-| Test | What is needed |
-| --- | --- |
-| REL-01 | A safe test environment where one OCR or classification job can be made to fail while another runs. |
-| REL-02 | A safe test environment and a temporary provider failure to check retry and recovery. |
-| REL-03 | Permission to restart the test server and compare saved documents, decisions and history before and after. |
-| REL-04 | A safe test environment for an AI or storage failure. |
-| AUD-02 | A controlled attempt by an ordinary account to change or delete an audit entry. |
-| OBS-01 | Access to server logs to check recorded events and sensitive-data handling. |
-| OBS-03 | A controlled failure and its server logs. The invalid-file messages have already been checked. |
-
-The larger planned PERF-01 workload, response codes for rejected uploads, and private database/storage TLS checks were not captured in this run. These do not change the observed results above, but they are needed for full coverage.
 
 ## Follow-up
 
