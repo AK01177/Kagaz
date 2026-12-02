@@ -31,6 +31,24 @@ from pypdf.errors import PdfReadError
 
 logger = logging.getLogger(__name__)
 
+def _onnx_thread_count() -> int:
+    """Threads for OCR inference: OCR_THREADS, else the CPU this process may use (max 4)."""
+    configured = os.environ.get("OCR_THREADS", "").strip()
+    if configured.isdigit() and int(configured) > 0:
+        return int(configured)
+    try:
+        cpus = len(os.sched_getaffinity(0))
+    except AttributeError:  # Windows / macOS
+        cpus = os.cpu_count() or 1
+    try:  # container CPU limit (cgroup v2), e.g. "50000 100000" = half a core
+        quota, period = Path("/sys/fs/cgroup/cpu.max").read_text().split()[:2]
+        if quota != "max":
+            cpus = min(cpus, max(1, -(-int(quota) // int(period))))
+    except (OSError, ValueError):
+        pass
+    return max(1, min(4, cpus))
+
+
 # ---------------------------------------------------------------------------
 # Optional heavy dependencies — imported lazily so the module still loads
 # when they are absent (e.g. in CI that only runs text-PDF tests).
@@ -47,7 +65,13 @@ except ImportError:  # pragma: no cover
             """PaddleOCR-compatible adapter backed by RapidOCR (ONNX runtime)."""
 
             def __init__(self, **kwargs):
-                self._engine = RapidOCR()
+                # onnxruntime defaults to one thread per visible core. On a shared or
+                # CPU-limited host those threads fight each other: a receipt took 16 s that
+                # way and 1.5 s with 4 threads (same text).
+                threads = _onnx_thread_count()
+                self._engine = RapidOCR(
+                    intra_op_num_threads=threads, inter_op_num_threads=1
+                )
 
             def ocr(self, img, cls: bool = True):
                 import numpy as np  # type: ignore[import]
