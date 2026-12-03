@@ -647,7 +647,7 @@ footer code {
 .tr {
   width: 100%;
   display: grid;
-  grid-template-columns: 2.2fr 1.2fr 1.3fr 1.3fr 1fr;
+  grid-template-columns: minmax(0, 2.2fr) minmax(0, 1.2fr) minmax(0, 1.3fr) minmax(0, 1.3fr) minmax(0, 1fr);
   align-items: center;
   min-height: 60px;
   border: 0;
@@ -1878,7 +1878,7 @@ footer code {
   background: #FFFFFF;
   border: 1px solid var(--line);
   border-radius: 10px;
-  padding: 16px 20px;
+  padding: 14px 16px;
   box-shadow: var(--shadow-xs);
 }
 
@@ -1921,7 +1921,7 @@ footer code {
   background: var(--brand-surface);
   border: 1px solid var(--brand-border);
   border-radius: 10px;
-  padding: 16px 20px;
+  padding: 14px 16px;
   display: flex;
   align-items: flex-start;
   gap: 14px;
@@ -2204,7 +2204,7 @@ footer code {
 
 .review-body {
   display: grid;
-  grid-template-columns: 320px 1fr;
+  grid-template-columns: 360px minmax(0, 1fr);
   height: calc(100vh - 140px);
 }
 
@@ -2214,6 +2214,8 @@ footer code {
   display: flex;
   flex-direction: column;
   overflow-y: auto;
+  overflow-x: hidden;
+  min-width: 0;
 }
 
 .queue-filters {
@@ -2256,14 +2258,15 @@ footer code {
   border: 0;
   border-bottom: 1px solid var(--line);
   background: #FFFFFF;
-  padding: 16px 20px;
+  padding: 14px 16px;
   text-align: left;
   display: grid;
-  grid-template-columns: auto 1fr auto;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   gap: 12px;
   align-items: center;
   cursor: pointer;
   transition: all 0.15s ease;
+  box-sizing: border-box;
 }
 
 .queue-item.active {
@@ -2277,6 +2280,11 @@ footer code {
 
 .q-left {
   color: var(--brand);
+}
+
+.q-mid {
+  min-width: 0;
+  overflow: hidden;
 }
 
 .q-mid b {
@@ -2302,6 +2310,13 @@ footer code {
   flex-direction: column;
   align-items: flex-end;
   gap: 4px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.q-right small {
+  font-size: 10px;
+  letter-spacing: 0.02em;
 }
 
 .q-right span {
