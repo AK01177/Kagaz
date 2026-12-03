@@ -159,3 +159,48 @@ The most concrete improvement from this exercise was the addition of regression 
 The selected test suite passed after the improvement, increasing from 148 to 151 passing tests.
 
 The mutation results also demonstrate that mutation testing must be interpreted alongside execution status: timeouts, unchecked mutants, suspicious results, and tool failures must not be mistaken for successful test detection.
+
+## 10. Follow-up: Test Hardening Results
+
+After the baseline run in section 5, additional tests were written to kill surviving mutants. No application source file was changed; every change is a test file or the mutmut test selection in `backend/setup.cfg`.
+
+### New test files
+
+| File | Target | Tests |
+|---|---|---:|
+| `backend/tests/test_qa16_organization_crud.py` | `app/crud/organization.py` | 30 |
+| `backend/tests/test_qa16_permissions_unit.py` | `app/core/permissions.py` | 285 |
+| `backend/tests/qa16/test_workflow_guards.py` | workflow guards and helpers | 62 |
+| `backend/tests/qa16/test_workflow_actions.py` | submit, assign, request changes, resubmit, approve/reject | 164 |
+| `backend/tests/qa16/test_workflow_reads.py` | queues, review detail, comments, audit trail | 105 |
+| `backend/tests/qa16/test_upload_service.py` | `services/upload.py` | 122 |
+
+All 768 tests in these files pass.
+
+### Re-measured mutation results
+
+| Module | Killed | Survived | Score (killed / (killed + survived)) | Baseline |
+|---|---:|---:|---:|---:|
+| `services/workflow.py` | 1,703 | 169 | **91.0%** | 57.1% |
+| `app/crud/organization.py` + `app/core/permissions.py` | 64 | 6 | **91.4%** | 0 killed (no tests / unchecked) |
+| `services/upload.py` | 600 | 132 | **82.0%** | 45.8% |
+| **All four modules** | **2,367** | **307** | **88.5%** | 55.0% |
+
+### How these were measured
+
+- `organization.py` and `permissions.py` were run on their own with nothing excluded. All six survivors are equivalent mutants (for example a `"XXXX"` default for a blank role that can never match a real role, or `strip("XX-XX")` on text that is already lowercase).
+- `workflow.py` was run against the new `tests/qa16` suite only, because running it with the older HTTP integration tests stalled the run. The older tests can only add kills, so 91.0% is a lower bound for that module.
+- A first pass of `workflow.py` reported 244 timeouts. These were caused by running 14 workers at once. All 244 were rerun with 5 workers and each resolved to killed or survived, so no mutant in `workflow.py` is left unclassified.
+- No `# pragma: no mutate` markers were used. An early attempt was reverted because the marker excludes every mutant on a line, which hid real mutants.
+
+### Limitations
+
+- `services/upload.py` and `services/workflow.py` were each measured against the new fast `tests/qa16` suites only, because running them with the older HTTP integration tests stalled the runs. The older tests can only add kills, so these two scores are lower bounds.
+- Every mutant in all four modules ended as killed or survived: there are no timeouts, segfaults, suspicious or unchecked mutants left in the final runs. The strict score over all 2,674 mutants therefore equals the 88.5% above.
+- `backend/mutation-results.txt` still holds the original baseline export and was not regenerated.
+- The surviving mutants (169 in `workflow.py`, 132 in `upload.py`, 6 in `organization.py`/`permissions.py`) have not all been individually triaged. The 6 in `organization.py`/`permissions.py` are equivalent mutants. The largest groups in the other two are in `save_upload`, `_persist_to_db`, `get_document_review_detail` and `_commit_transition`.
+
+### Next steps
+
+1. Triage the remaining `workflow.py` and `upload.py` survivors, starting with `save_upload` and `get_document_review_detail`.
+2. Do one clean full run of all four modules together and regenerate `mutation-results.txt`.
