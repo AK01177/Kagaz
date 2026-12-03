@@ -119,11 +119,16 @@ The assistant checks access to the selected document before retrieving its field
 
 ## Verification and outstanding work
 
-- The local focused security and health run passed 164 tests using isolated SQLite and a fake authentication provider. Frontend lint and the production build passed.
+- A focused security and related API run passed 234 tests using isolated SQLite and a fake authentication provider; 32 additional workflow and assistant tests passed. An earlier frontend lint and production build passed.
 - A broader earlier backend run stopped after 15 failures; some tests assume earlier auditor access or allow reviewer operations without a verifiable database record. Not every failure has been investigated.
 - The configured database could not be reached from the test environment. PostgreSQL tenant isolation, database account privileges and deployment-specific row-level security remain unverified. The repository review did not find PostgreSQL row-level security policies.
 - S3 and cache test modules were not collected because their Python dependencies were unavailable. No production login, live workflow or deployment-specific storage access was verified.
 - User input must be bound through SQLAlchemy expressions or parameters; dynamic identifiers need an allowlist. The keyword-search injection regression test is one test, not proof against every injection path.
+- Existing finalized documents cannot be reclassified or re-extracted through the processing endpoints. This status check is not yet atomic with an approval in another transaction: concurrent approval and processing still need transaction-level coordination and PostgreSQL tests.
+- New invite codes contain 128 random bits and redemption attempts are rate-limited. Previously issued codes retain their previous strength; expiration and usage limits can still be optional and codes are stored in plaintext. Review existing invites before deployment.
+- Processing and invite attempts use shared Redis rate-limit buckets when Redis is available, with per-process fallback otherwise. The fallback is not a distributed quota; concurrency limits, comprehensive cost controls and production rate-limit behavior still need verification.
+- Token cache entries are capped by the token expiry, but a cached token may continue to be accepted until the cache expires following revocation. Cache revocation and deployment requirements should be reviewed.
+- Legacy validation only selects policies readable by the actor and filters saved results. The assistant's regression tests verify isolation of restricted evidence, but do not prove model-generated claims are correct or prevent every prompt-injection attempt.
 
 ## Previously recorded audit findings
 

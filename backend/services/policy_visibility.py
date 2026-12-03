@@ -13,6 +13,29 @@ RESTRICTED_TITLE = "Restricted policy check"
 RESTRICTED_NOTE = "Restricted: this is based on a policy you do not have access to."
 
 
+def can_read_legacy_validation(db: Session | None, result, organization_id: str, role: str) -> bool:
+    """Verify the policy behind a saved legacy result before exposing any of it."""
+    get = result.get if isinstance(result, dict) else lambda key, default=None: getattr(result, key, default)
+    policy_id = get("policy_id")
+    if not policy_id:
+        # A deleted policy may have cleared the FK. Only the known baseline is safe.
+        evidence = get("evidence") or []
+        return bool(evidence) and not get("policy_version") and all(
+            isinstance(item, dict) and item.get("source") == "Default Baseline Rules"
+            for item in evidence
+        ) and not any(
+            isinstance(issue, dict) and str(issue.get("rule", "")).startswith("POLICY_")
+            for issue in (get("issues") or [])
+        )
+    if db is None or not organization_id:
+        return False
+    return db.query(Policy.id).filter(
+        Policy.id == policy_id,
+        Policy.organization_id == organization_id,
+        Policy.classification.in_(readable_classifications(role)),
+    ).first() is not None
+
+
 def visible_policy_run(db: Session, run: PolicyValidationRun, role: str) -> dict:
     """Return the run's summary, policy versions and findings as this role may see them."""
     findings = [

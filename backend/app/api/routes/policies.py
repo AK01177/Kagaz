@@ -5,6 +5,7 @@ from uuid import uuid4
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, UploadFile
 from sqlalchemy.orm import Session
+from services.rate_limit import limit_processing
 from starlette.concurrency import run_in_threadpool
 
 from api.auth import require_policy_admin, require_policy_reader
@@ -287,6 +288,7 @@ async def ingest(
 ):
     """Submit a policy file (PDF, DOCX or TXT) for extraction, chunking and vector indexing."""
     try:
+        limit_processing(identity)
         result = await run_in_threadpool(
             _ingest_uploaded_policy,
             file,
@@ -368,6 +370,7 @@ async def retry_policy_version(
     db: Session = Depends(get_db),
 ):
     """Reprocess the existing failed version from its stored source PDF."""
+    limit_processing(identity)
     if db is None:
         raise HTTPException(503, detail={
             "code": "DATABASE_UNAVAILABLE",

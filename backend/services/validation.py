@@ -8,10 +8,10 @@ import re
 from typing import Any, Dict, List, Optional
 from sqlalchemy.orm import Session
 
-from app.crud.policy import list_policies
 from app.crud.validation import get_validation_result, save_validation_result
 from app.models.document import Document
 from app.models.policy import Policy
+from services.policy_retrieval import readable_classifications
 from services.document_metadata import load_metadata, save_metadata
 from storage.document_storage import DocumentStorage
 from storage.s3_document_storage import get_document_storage
@@ -56,14 +56,18 @@ def validate_document(
     db: Optional[Session] = None,
     user_id: Optional[str] = None,
     storage: Optional[DocumentStorage] = None,
+    role: str = "SUBMITTER",
 ) -> Dict[str, Any]:
     """Evaluate document extraction fields against domain policy and record verdict."""
     if not isinstance(organization_id, str) or not organization_id.strip():
         raise ValueError("organization_id is required for document validation.")
     normalized_org = organization_id.strip()
 
+    readable = readable_classifications(role)
     if policy is not None and policy.organization_id != normalized_org:
         raise PermissionError("Forbidden: Policy belongs to a different organization.")
+    if policy is not None and policy.classification not in readable:
+        raise PermissionError("Forbidden: Policy is not accessible.")
 
     if db is not None:
         db_doc = db.query(Document).filter(Document.id == document_id).first()
@@ -78,9 +82,12 @@ def validate_document(
 
     # 1. Fetch active policy if not provided
     if policy is None and db is not None:
-        policies = list_policies(db, organization_id=normalized_org, domain=domain_key, is_active=True)
-        if policies:
-            policy = policies[0]
+        policy = db.query(Policy).filter(
+            Policy.organization_id == normalized_org,
+            Policy.domain == domain_key,
+            Policy.is_active.is_(True),
+            Policy.classification.in_(readable),
+        ).first()
 
     # 2. Check mandatory required fields for document domain
     required = MANDATORY_FIELDS.get(domain_key, [])

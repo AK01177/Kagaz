@@ -46,6 +46,7 @@ except ImportError:
 
 from services.identity_cache import cache_identity, get_cached_identity, identity_key
 from services.token_cache import cache_user, get_cached_user
+from services.rate_limit import check_limit
 
 bearer = HTTPBearer(auto_error=False)
 
@@ -319,7 +320,7 @@ class CreateOrganizationRequest(BaseModel):
 
 
 class RedeemInviteRequest(BaseModel):
-    code: str = Field(min_length=1, max_length=32)
+    code: str = Field(min_length=1, max_length=128)
 
 
 @router.post("/organizations", status_code=201)
@@ -390,6 +391,7 @@ def redeem_organization_invite(
     auth_user = _supabase_user_from_token(credentials.credentials.strip())
     if not auth_user.get("email_confirmed_at"):
         raise HTTPException(status_code=403, detail={"code": "EMAIL_NOT_CONFIRMED", "message": "Confirm your email address before redeeming an invite."})
+    check_limit("invite", [("user:" + str(auth_user["id"]), 10), ("global", 1000)])
     invalid = lambda: HTTPException(status_code=400, detail={"code": "INVALID_INVITE", "message": "Invalid or expired invite code."})
     code = payload.code.strip().upper()
     invite = db.query(OrganizationInvite).filter(OrganizationInvite.code == code).first()
