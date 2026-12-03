@@ -586,7 +586,7 @@ function PoliciesContent() {
             <div className="library-table">
               <div
                 className="lib-row lib-head"
-                style={{ gridTemplateColumns: "2.2fr 1.2fr 0.9fr 0.9fr minmax(210px, 1.5fr)" }}
+                style={{ gridTemplateColumns: "minmax(0, 2.2fr) minmax(0, 1.2fr) minmax(0, 0.9fr) minmax(0, 0.9fr) minmax(210px, 1.5fr)" }}
               >
                 <span>POLICY NAME</span>
                 <span>DOMAIN</span>
@@ -605,9 +605,9 @@ function PoliciesContent() {
                     <div
                       className="lib-row"
                       style={{
-                        gridTemplateColumns: "2.2fr 1.2fr 0.9fr 0.9fr minmax(210px, 1.5fr)",
+                        gridTemplateColumns: "minmax(0, 2.2fr) minmax(0, 1.2fr) minmax(0, 0.9fr) minmax(0, 0.9fr) minmax(210px, 1.5fr)",
                         cursor: "pointer",
-                        background: isExpanded ? "var(--side, #f8f7f4)" : undefined,
+                        background: isExpanded ? "var(--surface-secondary, #f1f5f9)" : undefined,
                       }}
                       onClick={() => toggleExpand(p.id)}
                     >
@@ -718,7 +718,7 @@ function PoliciesContent() {
                                   justifyContent: "space-between",
                                   alignItems: "center",
                                   padding: "10px 14px",
-                                  background: "var(--side, #f8f7f4)",
+                                  background: "var(--surface-secondary, #f1f5f9)",
                                   borderRadius: "6px",
                                   border: "1px solid var(--line2, #e0ddd5)",
                                   fontSize: "11px",

@@ -441,7 +441,7 @@ function AdminUsersContent() {
           </div>
 
           <div className="library-table">
-            <div className="lib-row lib-head" style={{ gridTemplateColumns: "2fr 1.2fr 1fr 1fr" }}>
+            <div className="lib-row lib-head" style={{ gridTemplateColumns: "minmax(0, 2fr) minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1fr)" }}>
               <span>USER NAME</span>
               <span>ROLE</span>
               <span>STATUS</span>
@@ -474,7 +474,7 @@ function AdminUsersContent() {
                   <div
                     key={u.user_id}
                     className="lib-row"
-                    style={{ gridTemplateColumns: "2fr 1.2fr 1fr 1fr", cursor: "default" }}
+                    style={{ gridTemplateColumns: "minmax(0, 2fr) minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1fr)", cursor: "default" }}
                   >
                     <span className="doc-name">
                       <span
@@ -482,7 +482,7 @@ function AdminUsersContent() {
                           width: "32px",
                           height: "32px",
                           borderRadius: "50%",
-                          background: "var(--side)",
+                          background: "var(--surface-secondary, #f1f5f9)",
                           display: "grid",
                           placeItems: "center",
                           fontWeight: 500,
@@ -568,7 +568,7 @@ function AdminUsersContent() {
             </p>
           )}
           <div className="library-table">
-            <div className="lib-row lib-head" style={{ gridTemplateColumns: "1.5fr 1fr 1fr 1.2fr 1.6fr" }}>
+            <div className="lib-row lib-head" style={{ gridTemplateColumns: "minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1.6fr)" }}>
               <span>CODE</span><span>ROLE</span><span>USES</span><span>STATUS</span><span style={{ textAlign: "right" }}>ACTIONS</span>
             </div>
             {inviteCodesLoading ? (
@@ -581,7 +581,7 @@ function AdminUsersContent() {
               const active = !invite.is_revoked && !invite.expired && (invite.max_uses === null || invite.uses_count < invite.max_uses);
               const inviteLink = `${window.location.origin}/login?invite=${encodeURIComponent(invite.code)}`;
               return (
-                <div key={invite.id} className="lib-row" style={{ gridTemplateColumns: "1.5fr 1fr 1fr 1.2fr 1.6fr", cursor: "default" }}>
+                <div key={invite.id} className="lib-row" style={{ gridTemplateColumns: "minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1.6fr)", cursor: "default" }}>
                   <code style={{ fontSize: "11px", fontWeight: 600 }}>{invite.code}</code>
                   <Badge tone={invite.role === "ORG_ADMIN" || invite.role === "SYSTEM_ADMIN" ? "violet" : "green"}>{invite.role}</Badge>
                   <span style={{ fontSize: "11px" }}>{invite.max_uses === null ? "Unlimited" : `${invite.uses_count} / ${invite.max_uses}`}</span>

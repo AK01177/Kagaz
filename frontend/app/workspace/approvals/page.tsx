@@ -230,7 +230,7 @@ function ApprovalsContent() {
             </div>
           ) : (
             <div className="library-table">
-              <div className="lib-row lib-head" style={{ gridTemplateColumns: "2fr 1fr 1fr 1.5fr 1.5fr" }}>
+              <div className="lib-row lib-head" style={{ gridTemplateColumns: "minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.5fr) minmax(0, 1.5fr)" }}>
                 <span>FILE NAME</span>
                 <span>CLASSIFICATION</span>
                 <span>SUBMITTER</span>
@@ -244,7 +244,7 @@ function ApprovalsContent() {
                   <div
                     key={item.document_id}
                     className="lib-row"
-                    style={{ gridTemplateColumns: "2fr 1fr 1fr 1.5fr 1.5fr", cursor: "default" }}
+                    style={{ gridTemplateColumns: "minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.5fr) minmax(0, 1.5fr)", cursor: "default" }}
                   >
                     <span className="doc-name">
                       <span className="doc-icon">
@@ -264,7 +264,9 @@ function ApprovalsContent() {
                     </span>
 
                     <span>{item.classification || "General Document"}</span>
-                    <code>{item.uploaded_by}</code>
+                    <code title={item.uploaded_by} style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                      {item.uploaded_by.length > 14 ? `${item.uploaded_by.slice(0, 8)}…` : item.uploaded_by}
+                    </code>
 
                     <div>
                       <Badge tone="violet">{item.status}</Badge>

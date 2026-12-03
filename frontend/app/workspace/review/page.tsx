@@ -14,6 +14,14 @@ interface ReviewField {
   conf: string;
 }
 
+interface WorkflowNote {
+  id: string;
+  label: string;
+  role: string;
+  comment: string;
+  createdAt: string;
+}
+
 interface QueueItem {
   id: string;
   name: string;
@@ -22,6 +30,7 @@ interface QueueItem {
   state: string;
   icon: IconName;
   fields: ReviewField[];
+  notes?: WorkflowNote[];
 }
 
 function DocumentSourceNotice({ item }: { item?: QueueItem }) {
@@ -197,29 +206,61 @@ function ReviewContent() {
         const res = await fetchWithAuth(`/api/documents/${activeDocId}/review`);
         if (res.ok && !ignore) {
           const detail = await res.json();
-          if (Array.isArray(detail.extractions) && detail.extractions.length > 0) {
-            const dynamicFields: ReviewField[] = detail.extractions.map(
-              (e: { field_name: string; value: unknown; confidence?: number }) => ({
-                field: e.field_name.replace(/_/g, " "),
-                val: String(e.value ?? ""),
-                conf: e.confidence == null ? "—" : `${Math.round(e.confidence * 100)}%`,
-              })
-            );
-
-            setQueue((prev) =>
-              prev.map((item) =>
-                item.id === activeDocId
-                  ? {
-                      ...item,
-                      fields: [
-                        { field: "Document type", val: detail.document?.classification || activeDocName, conf: "—" },
-                        ...dynamicFields,
-                      ],
-                    }
-                  : item
+          const hasExtractions = Array.isArray(detail.extractions) && detail.extractions.length > 0;
+          const dynamicFields: ReviewField[] = hasExtractions
+            ? detail.extractions.map(
+                (e: { field_name: string; value: unknown; confidence?: number }) => ({
+                  field: e.field_name.replace(/_/g, " "),
+                  val: String(e.value ?? ""),
+                  conf: e.confidence == null ? "—" : `${Math.round(e.confidence * 100)}%`,
+                })
               )
-            );
-          }
+            : [];
+
+          const historyNotes: WorkflowNote[] = Array.isArray(detail.history)
+            ? detail.history
+                .filter((h: { comment?: string | null }) => Boolean(h.comment && h.comment.trim()))
+                .map((h: { id: string; action: string; actor_role: string; comment: string; created_at: string }) => ({
+                  id: `hist-${h.id}`,
+                  label: h.action.replace(/_/g, " "),
+                  role: h.actor_role.replace(/_/g, " "),
+                  comment: h.comment,
+                  createdAt: h.created_at,
+                }))
+            : [];
+
+          const commentNotes: WorkflowNote[] = Array.isArray(detail.comments)
+            ? detail.comments.map((c: { id: string; author_role: string; comment: string; created_at: string }) => ({
+                id: `cmt-${c.id}`,
+                label: "COMMENT",
+                role: c.author_role.replace(/_/g, " "),
+                comment: c.comment,
+                createdAt: c.created_at,
+              }))
+            : [];
+
+          const mergedNotes = [...historyNotes, ...commentNotes].sort(
+            (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+          );
+
+          setQueue((prev) =>
+            prev.map((item) =>
+              item.id === activeDocId
+                ? {
+                    ...item,
+                    notes: mergedNotes,
+                    ...(hasExtractions
+                      ? {
+                          fields: [
+                            { field: "Document type", val: detail.document?.classification || activeDocName, conf: "—" },
+                            ...dynamicFields,
+                          ],
+                        }
+                      : {}),
+                  }
+                : item
+            )
+          );
         }
       } catch {
         // Fallback to existing fields
@@ -384,6 +425,23 @@ function ReviewContent() {
         body: JSON.stringify({ comment: newComment.trim() }),
       });
       if (res.ok) {
+        const created = await res.json().catch(() => null);
+        if (created?.id) {
+          const addedNote: WorkflowNote = {
+            id: `cmt-${created.id}`,
+            label: "COMMENT",
+            role: String(created.author_role || "REVIEWER").replace(/_/g, " "),
+            comment: created.comment || newComment.trim(),
+            createdAt: created.created_at || new Date().toISOString(),
+          };
+          setQueue((prev) =>
+            prev.map((item) =>
+              item.id === activeDoc.id
+                ? { ...item, notes: [addedNote, ...(item.notes || [])] }
+                : item
+            )
+          );
+        }
         setSavedNotice("Review comment recorded to audit ledger.");
         setShowCommentModal(false);
         setNewComment("");
@@ -680,6 +738,41 @@ function ReviewContent() {
                   ))}
                 </div>
 
+                {activeDoc.notes && activeDoc.notes.length > 0 && (
+                  <div style={{ marginTop: "16px" }}>
+                    <div className="panel-head" style={{ marginBottom: "8px" }}>
+                      <span>WORKFLOW NOTES &amp; COMMENTS</span>
+                      <Badge tone="violet">{activeDoc.notes.length}</Badge>
+                    </div>
+                    <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+                      {activeDoc.notes.map((n) => (
+                        <div
+                          key={n.id}
+                          style={{
+                            padding: "10px 12px",
+                            borderRadius: "8px",
+                            background: "var(--surface-secondary, #f1f5f9)",
+                            border: "1px solid var(--line, #e2e8f0)",
+                            fontSize: "12px",
+                          }}
+                        >
+                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "4px", gap: "8px" }}>
+                            <span style={{ fontSize: "10px", fontWeight: 700, letterSpacing: "0.04em", color: "var(--brand, #4f46e5)" }}>
+                              {n.label} · {n.role}
+                            </span>
+                            <span style={{ fontSize: "10px", color: "var(--muted, #475569)" }}>
+                              {new Date(n.createdAt).toLocaleString()}
+                            </span>
+                          </div>
+                          <div style={{ color: "var(--ink, #0f172a)", lineHeight: 1.45, whiteSpace: "pre-wrap" }}>
+                            {n.comment}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 <p className="history">
                   <Icon name="history" size={12} /> Use the workflow actions below to record comments, change requests, or approval routing.
                 </p>
@@ -688,24 +781,38 @@ function ReviewContent() {
 
             {/* Review Actions Bar */}
             <div className="review-actions">
-              <div style={{ display: "flex", gap: "8px" }}>
+              <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
                 <Button
                   variant="ghost"
                   onClick={() => setShowChangesModal(true)}
-                  disabled={submittingAction}
+                  disabled={submittingAction || activeDoc.state === "CHANGES_REQUESTED"}
                 >
                   Request Changes ↺
                 </Button>
                 <Button
                   variant="secondary"
                   onClick={handleSubmitForApproval}
-                  disabled={submittingAction}
+                  disabled={submittingAction || activeDoc.state === "CHANGES_REQUESTED"}
                 >
                   Submit for Approval ↥
                 </Button>
-                <Button onClick={() => setActive((prev) => (prev + 1) % queue.length)}>
+                <Button
+                  onClick={() => {
+                    const pool = filteredQueue.length > 0 ? filteredQueue : queue;
+                    if (pool.length <= 1) return;
+                    const currentInPool = pool.findIndex((d) => d.id === activeDoc.id);
+                    const nextDoc = pool[(currentInPool + 1) % pool.length];
+                    const nextIdx = queue.findIndex((d) => d.id === nextDoc.id);
+                    if (nextIdx !== -1) setActive(nextIdx);
+                  }}
+                >
                   Skip for now
                 </Button>
+                {activeDoc.state === "CHANGES_REQUESTED" && (
+                  <span style={{ fontSize: "11px", color: "var(--muted)" }}>
+                    Awaiting submitter revision &amp; resubmission
+                  </span>
+                )}
               </div>
             </div>
           </section>

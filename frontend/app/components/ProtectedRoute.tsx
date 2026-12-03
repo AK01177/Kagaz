@@ -219,7 +219,7 @@ export function ProtectedRoute({
 
             <div
               style={{
-                background: "var(--side, #f8f7f4)",
+                background: "var(--surface-secondary, #f1f5f9)",
                 padding: "12px 16px",
                 borderRadius: "6px",
                 marginBottom: "20px",

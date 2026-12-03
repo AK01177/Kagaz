@@ -27,12 +27,14 @@ function DynamicDocumentStage({
       ? fields["skills"].split(",")
       : ["Python", "FastAPI", "React", "TypeScript", "SQL"];
 
+    const location = fields["location"] || fields["city"] || "";
+
     return (
       <div className="invoice-paper" style={{ padding: "32px 28px", fontSize: "9px" }}>
         <div style={{ borderBottom: "1px solid var(--line2)", paddingBottom: "14px" }}>
           <b style={{ fontSize: "18px", color: "var(--ink)", display: "block" }}>{candidate}</b>
           <p style={{ margin: "4px 0 0", color: "var(--muted)", fontSize: "8px" }}>
-            {email} · {phone} · Austin, Texas
+            {email} · {phone}{location ? ` · ${location}` : ""}
           </p>
         </div>
         <div style={{ marginTop: "16px" }}>
@@ -44,7 +46,7 @@ function DynamicDocumentStage({
               <span
                 key={s}
                 style={{
-                  background: "var(--side)",
+                  background: "var(--surface-secondary, #f1f5f9)",
                   border: "1px solid var(--line2)",
                   padding: "3px 7px",
                   borderRadius: "3px",
