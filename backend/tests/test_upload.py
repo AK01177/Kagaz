@@ -31,6 +31,7 @@ def client(monkeypatch, tmp_path):
     monkeypatch.setenv("JWT_SECRET", SECRET)
     monkeypatch.setenv("JWT_ISSUER", "kagaz")
     monkeypatch.setenv("JWT_AUDIENCE", "kagaz-api")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter-key")
     
     from services.classification import ClassificationResult, DocumentCategory
     monkeypatch.setattr("services.upload.classify_document", lambda text: ClassificationResult(category=DocumentCategory.INVOICE, confidence=0.95))
@@ -276,6 +277,7 @@ def make_upload(filename, content, mime="application/pdf"):
 
 
 def mock_processing(monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter-key")
     monkeypatch.setattr(upload, "extract_text", lambda document_id, storage: "Invoice 123")
     monkeypatch.setattr(
         upload,
@@ -368,6 +370,7 @@ def test_service_rejects_upload_beyond_limit(monkeypatch, storage, user):
 
 
 def test_service_keeps_upload_when_classification_fails(monkeypatch, storage, user, pdf_bytes):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter-key")
     monkeypatch.setattr(upload, "extract_text", lambda document_id, storage: "Invoice text")
 
     def fail_classification(text):
@@ -387,6 +390,7 @@ def test_service_keeps_upload_when_classification_fails(monkeypatch, storage, us
 
 
 def test_service_skips_classification_when_extraction_fails(monkeypatch, storage, user, pdf_bytes):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter-key")
     def fail_extraction(document_id, storage):
         raise ExtractionError("cannot read document")
 
