@@ -150,9 +150,25 @@ The QA-11 evaluation dataset includes missing fields, empty extraction,
 conflicting findings, ambiguous confidence, low extraction confidence,
 and other cases requiring human review.
 
-The existing tests cover policy-validation API behavior. A single combined
-upload-to-validation-to-workflow acceptance journey still needs explicit
-verification if it is required by the QA-13 acceptance criteria.
+The QA-13 test `test_qa13_full_upload_policy_validation_and_approval_acceptance`
+now verifies the combined journey:
+
+1. Upload a real PDF through the document intake API.
+2. Verify financial classification and persisted structured extraction.
+3. Submit the document and assign a reviewer.
+4. Validate the same uploaded document against the active $500 policy.
+5. Verify that the $740 invoice produces a FAIL finding with the correct policy source.
+6. Verify that the finding and validation run are persisted.
+7. Record the policy exception in a review comment and forward it for human approval.
+8. Complete the explicit approval workflow and verify audit history.
+9. Verify that a reviewer from another organization receives 404 when attempting
+   to validate the document.
+
+The test uses deterministic external AI and SQLite vector-ranking boundaries.
+The real upload, validation, policy-scope, workflow, and persistence paths remain active.
+
+This is deterministic integration coverage; it does not establish the outcome
+of every manual sample-pack scenario or a live external AI evaluation.
 
 ### Scenario C: Request changes and resubmission
 
@@ -187,13 +203,40 @@ This test suite covers document routes, extraction, classification, policy
 validation, workflow, notifications, audit history, and related tenant-scoped
 operations.
 
-A focused acceptance-level scenario should still be included in the final
-QA-13 verification evidence.
-
+The QA-13 integrated acceptance test also verifies that a reviewer from
+the second organization cannot validate the uploaded document from the first
+organization. Existing QA-11 and QA-12 tests provide additional policy and
+workflow tenant-isolation coverage.
 ## 5. Test execution
 
-Run the existing integration suite from the backend directory:
+Run the QA-13 acceptance test from the backend directory:
 
 ```powershell
-python -m pytest tests/integration/ -q
+python -m pytest tests/integration/test_qa13_end_to_end_acceptance.py -v
 ```
+
+Run the focused regression tests:
+
+```powershell
+python -m pytest tests/test_tenant_isolation.py tests/integration/test_qa12_workflow_lifecycle.py tests/integration/test_qa13_end_to_end_acceptance.py -v
+```
+
+Run the complete integration test suite:
+
+```powershell
+python -m pytest tests/integration -v
+```
+
+### Recorded QA-13 verification results
+
+| Verification | Result |
+|---|---|
+| QA-13 end-to-end acceptance test | Passed |
+| Focused regression tests | 14 passed |
+| Complete integration test suite | 139 passed, 1 skipped |
+
+The skipped test relates to Supabase authentication and self-issued JWT signatures. An existing Pydantic V1-style `@validator` deprecation warning was also reported.
+
+These results represent local automated test execution. They do not constitute a live Supabase demo-account creation or verification of all 10 manual sample-pack scenarios.
+
+
