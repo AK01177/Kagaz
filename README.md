@@ -55,7 +55,7 @@ $env:NEXT_PUBLIC_SUPABASE_ANON_KEY="your-supabase-anon-key"
 docker compose up --build
 ```
 
-- **Frontend**: `http://localhost:3002`
+- **Frontend**: `http://localhost:3001`
 - **Backend API**: `http://localhost:8001`
 
 ### Option 2: Run Manually
