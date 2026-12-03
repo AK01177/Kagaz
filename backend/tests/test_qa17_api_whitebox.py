@@ -454,7 +454,7 @@ class TestExtendedApiRoutesWhiteBox:
             file_type="application/pdf",
             file_size=123,
             storage_path=str(tmp_path / "doc-list-1.pdf"),
-            status=DocumentStatus.PENDING_APPROVAL,
+            status=DocumentStatus.IN_REVIEW,
             classification="financial",
             classification_confidence=0.9,
         )
@@ -664,7 +664,7 @@ class TestExtendedApiRoutesWhiteBox:
         sqlite_db.add(
             Document(
                 id="doc-pv", organization_id="org-pv", uploaded_by="own-1", assigned_reviewer_id="other-rev",
-                filename="pv.pdf", file_type="application/pdf", file_size=1, storage_path="/pv", status=DocumentStatus.IN_REVIEW,
+                filename="pv.pdf", file_type="application/pdf", file_size=1, storage_path="/pv", status=DocumentStatus.PENDING_APPROVAL,
             )
         )
         sqlite_db.commit()
