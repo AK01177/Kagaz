@@ -12,6 +12,7 @@ import io
 import json
 import sys
 import time
+import uuid
 from pathlib import Path
 
 import httpx
@@ -20,8 +21,13 @@ import pytest
 from fastapi.testclient import TestClient
 from reportlab.lib.pagesizes import letter
 from reportlab.pdfgen import canvas
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
 
+from app.db.base import Base
 from app.db.session import get_db
+from app.models.document import Document
 from main import app
 
 # Ensure both module paths resolve to the exact same module in sys.modules
@@ -35,6 +41,9 @@ sys.modules.setdefault("backend.tests.integration.conftest", sys.modules[__name_
 # ---------------------------------------------------------------------------
 
 JWT_SECRET = "test-secret-only-not-for-production-0123456789"
+SUBMITTER_ID = str(uuid.uuid5(uuid.NAMESPACE_DNS, "integration_user"))
+REVIEWER_ID = str(uuid.uuid5(uuid.NAMESPACE_DNS, "integration_reviewer"))
+ORGANIZATION_ID = str(uuid.uuid5(uuid.NAMESPACE_DNS, "integration_org"))
 
 
 # ---------------------------------------------------------------------------
@@ -55,9 +64,9 @@ def make_pdf(text: str = "QA-03 integration test document", pages: int = 1) -> b
 def make_token(**overrides) -> str:
     """Create a signed JWT matching the ``require_submitter`` dependency."""
     claims = {
-        "sub": "integration_user",
+        "sub": SUBMITTER_ID,
         "role": "SUBMITTER",
-        "organization_id": "integration_org",
+        "organization_id": ORGANIZATION_ID,
         "active": True,
         "iss": "kagaz",
         "aud": "kagaz-api",
@@ -70,7 +79,7 @@ def make_token(**overrides) -> str:
 
 def make_reviewer_token(**overrides) -> str:
     """Create a signed JWT matching the ``require_reviewer`` dependency."""
-    return make_token(sub="integration_reviewer", role="REVIEWER", **overrides)
+    return make_token(sub=REVIEWER_ID, role="REVIEWER", **overrides)
 
 
 # ---------------------------------------------------------------------------
@@ -172,7 +181,20 @@ def storage_dir(tmp_path):
 
 
 @pytest.fixture()
-def client(monkeypatch, storage_dir):
+def integration_db():
+    """Keep real document records for authorization checks in an isolated database."""
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    session = sessionmaker(bind=engine)()
+    try:
+        yield session
+    finally:
+        session.close()
+        engine.dispose()
+
+
+@pytest.fixture()
+def client(monkeypatch, storage_dir, integration_db):
     """Yield a TestClient that:
 
     * uses *storage_dir* for document persistence,
@@ -187,11 +209,17 @@ def client(monkeypatch, storage_dir):
 
     # Mock only the external HTTP call — not the application logic.
     monkeypatch.setattr(httpx, "post", _OpenRouterMock.handler)
+    from services.structured_extraction import StructuredExtractionError
+    def no_structured_extraction(*args, **kwargs):
+        raise StructuredExtractionError("Structured extraction is not part of these tests")
+    monkeypatch.setattr("services.upload.extract_structured_fields", no_structured_extraction)
+    monkeypatch.setattr("api.documents.extract_structured_fields", no_structured_extraction)
     _OpenRouterMock.reset()
 
-    app.dependency_overrides[get_db] = lambda: None
+    app.dependency_overrides[get_db] = lambda: integration_db
     try:
         with TestClient(app, headers={"Authorization": f"Bearer {make_token()}"}) as tc:
+            tc.integration_db = integration_db
             yield tc
     finally:
         app.dependency_overrides.pop(get_db, None)
@@ -271,4 +299,9 @@ def upload_document(client, pdf_bytes: bytes, filename: str = "test.pdf") -> dic
         "/api/documents",
         files={"file": (filename, pdf_bytes, "application/pdf")},
     )
+    if resp.status_code == 201 and hasattr(client, "integration_db"):
+        # These tests exercise processing by the assigned reviewer.
+        document = client.integration_db.get(Document, resp.json()["document_id"])
+        document.assigned_reviewer_id = REVIEWER_ID
+        client.integration_db.commit()
     return {"status_code": resp.status_code, "body": resp.json()}

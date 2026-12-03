@@ -55,7 +55,7 @@ class TestAuditCreationAndOrdering:
         rev1_hdr = qa12_world.headers(qa12_world.reviewer_1)
         rev2_hdr = qa12_world.headers(qa12_world.reviewer_2)
         app1_hdr = qa12_world.headers(qa12_world.approver_1)
-        aud_hdr = qa12_world.headers(qa12_world.auditor)
+        aud_hdr = qa12_world.headers(qa12_world.submitter_1)
 
         # 1. Upload
         up = qa12_client.post(
@@ -80,7 +80,7 @@ class TestAuditCreationAndOrdering:
         assert qa12_client.post(f"/api/documents/{doc_id}/submit-for-approval", json={"approver_id": qa12_world.approver_1.id}, headers=rev2_hdr).status_code == 200
         assert qa12_client.post(f"/api/documents/{doc_id}/approve", json={"reason": "Budget OK"}, headers=app1_hdr).status_code == 200
 
-        # Query audit endpoint as auditor
+        # Query audit endpoint as the document owner
         audit_res = qa12_client.get(f"/api/audit/{doc_id}", headers=aud_hdr)
         assert audit_res.status_code == 200
         body = audit_res.json()
@@ -154,7 +154,7 @@ class TestAuditCreationAndOrdering:
         )
         app1_hdr = qa12_world.headers(qa12_world.approver_1)
         rev1_hdr = qa12_world.headers(qa12_world.reviewer_1)
-        aud_hdr = qa12_world.headers(qa12_world.auditor)
+        aud_hdr = qa12_world.headers(qa12_world.submitter_1)
 
         # Unauthorized approve attempt by reviewer -> 403, no audit event
         assert qa12_client.post(f"/api/documents/{doc.id}/approve", json={"reason": "Unauthorized"}, headers=rev1_hdr).status_code == 403
@@ -191,7 +191,7 @@ class TestAuditHistoryPreservationOnResubmission:
         sub_hdr = qa12_world.headers(qa12_world.submitter_1)
         rev_hdr = qa12_world.headers(qa12_world.reviewer_1)
         app_hdr = qa12_world.headers(qa12_world.approver_1)
-        aud_hdr = qa12_world.headers(qa12_world.auditor)
+        aud_hdr = qa12_world.headers(qa12_world.submitter_1)
 
         # Step 1: Submit -> Assign -> Comment -> Request Changes
         assert qa12_client.post(f"/api/documents/{doc.id}/submit", json={"comment": "First submission"}, headers=sub_hdr).status_code == 200
@@ -266,7 +266,7 @@ class TestAuditImmutabilityAndSanitization:
     ) -> None:
         doc = qa12_world.seed_document(status=DocumentStatus.EXTRACTED)
         sub_hdr = qa12_world.headers(qa12_world.submitter_1)
-        aud_hdr = qa12_world.headers(qa12_world.auditor)
+        aud_hdr = qa12_world.headers(qa12_world.submitter_1)
 
         assert qa12_client.post(f"/api/documents/{doc.id}/submit", json={"comment": "Immutable check"}, headers=sub_hdr).status_code == 200
 
@@ -303,7 +303,7 @@ class TestAuditImmutabilityAndSanitization:
             revision_number=1,
         )
         rev_hdr = qa12_world.headers(qa12_world.reviewer_1)
-        aud_hdr = qa12_world.headers(qa12_world.auditor)
+        aud_hdr = qa12_world.headers(qa12_world.submitter_1)
 
         res = qa12_client.post(
             f"/api/documents/{doc.id}/request-changes",

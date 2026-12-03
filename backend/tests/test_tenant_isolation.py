@@ -373,20 +373,20 @@ class TestDocumentAndFileRouteTenantIsolation:
         rev_a = _auth_header(ids["a_rev"], ids["org_a"], "REVIEWER")
         sub_a = _auth_header(ids["a_sub"], ids["org_a"], "SUBMITTER")
 
-        assert client.get(f"/api/documents/{orphan_id}", headers=rev_a).status_code == 403
-        assert client.get(f"/api/documents/{orphan_id}/file", headers=rev_a).status_code == 403
-        assert client.get(f"/api/documents/{orphan_id}/extract", headers=rev_a).status_code == 403
+        assert client.get(f"/api/documents/{orphan_id}", headers=rev_a).status_code == 404
+        assert client.get(f"/api/documents/{orphan_id}/file", headers=rev_a).status_code == 404
+        assert client.get(f"/api/documents/{orphan_id}/extract", headers=rev_a).status_code == 404
         assert (
             client.patch(
                 f"/api/documents/{orphan_id}/classification",
                 headers=rev_a,
                 json={"category": "financial"},
             ).status_code
-            == 403
+            == 404
         )
-        assert client.post(f"/api/documents/{orphan_id}/extract", headers=rev_a).status_code == 403
-        assert client.post(f"/api/documents/{orphan_id}/classify", headers=rev_a).status_code == 403
-        assert client.post(f"/api/documents/{orphan_id}/validate", headers=sub_a).status_code == 403
+        assert client.post(f"/api/documents/{orphan_id}/extract", headers=rev_a).status_code == 404
+        assert client.post(f"/api/documents/{orphan_id}/classify", headers=rev_a).status_code == 404
+        assert client.post(f"/api/documents/{orphan_id}/validate", headers=sub_a).status_code == 404
 
     def test_legacy_document_metadata_route_ignores_query_org_and_enforces_token_org(
         self, db_session: Session

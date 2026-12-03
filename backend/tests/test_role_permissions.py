@@ -518,10 +518,10 @@ def test_auditor_and_compliance_cannot_mutate_policies_or_run_forbidden_actions(
     db_session.commit()
 
     headers = {"Authorization": f"Bearer {auditor_token}"}
-    # Read-only access allowed for auditor.
+    # Auditors can read policies but cannot view documents or their audit history.
     assert client.get("/api/policies", headers=headers).status_code == 200
     assert client.get(f"/api/policies/{policy.id}", headers=headers).status_code == 200
-    assert client.get(f"/api/audit/{doc.id}", headers=headers).status_code == 200
+    assert client.get(f"/api/audit/{doc.id}", headers=headers).status_code == 403
 
     # Mutations / policy validation / policy admin denied cleanly with 403.
     _assert_forbidden(

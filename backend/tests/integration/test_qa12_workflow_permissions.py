@@ -193,11 +193,10 @@ class TestWorkflowRoleRestrictions:
         for attr in ("submitter_1", "reviewer_1", "compliance", "auditor", "org_admin", "system_admin"):
             assert qa12_client.get("/api/documents/workflow/approval-queue", headers=qa12_world.headers(getattr(qa12_world, attr))).status_code == 403
 
-        # Audit endpoint: owning submitter, assigned reviewer, assigned approver, auditor, compliance allowed;
-        # other submitter_2, unassigned reviewer_2, unassigned approver_2, org_admin, system_admin forbidden
-        for attr in ("submitter_1", "reviewer_1", "approver_1", "auditor", "compliance"):
+        # Document visibility is required even when a role has audit capability.
+        for attr in ("submitter_1", "reviewer_1", "approver_1"):
             assert qa12_client.get(f"/api/audit/{doc.id}", headers=qa12_world.headers(getattr(qa12_world, attr))).status_code == 200
-        for attr in ("submitter_2", "reviewer_2", "approver_2", "org_admin", "system_admin"):
+        for attr in ("submitter_2", "reviewer_2", "approver_2", "auditor", "compliance", "org_admin", "system_admin"):
             assert qa12_client.get(f"/api/audit/{doc.id}", headers=qa12_world.headers(getattr(qa12_world, attr))).status_code == 403
 
 

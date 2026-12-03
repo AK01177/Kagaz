@@ -230,7 +230,8 @@ class TestFullAuditLifecycleAndChronology:
                 headers=app_hdr,
             ).status_code == 200
 
-            audit_res = client.get(f"/api/audit/{doc_id}", headers=aud_hdr)
+            assert client.get(f"/api/audit/{doc_id}", headers=aud_hdr).status_code == 403
+            audit_res = client.get(f"/api/audit/{doc_id}", headers=sub1_hdr)
             assert audit_res.status_code == 200
             events = audit_res.json()["events"]
             event_types = [e["event_type"] for e in events]

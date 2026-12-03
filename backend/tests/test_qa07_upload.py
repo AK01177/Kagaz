@@ -279,7 +279,7 @@ def test_extracted_text_can_be_consumed_by_field_extraction(
 
 
 def test_upload_automatically_runs_and_persists_field_extraction(
-    client, monkeypatch, classifier, expected,
+    client, monkeypatch, classifier, expected, tmp_path, authorize_test_document,
 ):
     from app.schemas.extraction import get_extraction_schema
     result = structured_extraction.parse_and_validate_fields(
@@ -297,6 +297,7 @@ def test_upload_automatically_runs_and_persists_field_extraction(
     args = spy.call_args
     text = args.args[0] if args.args else args.kwargs["text"]
     assert_invoice_text(text)
+    authorize_test_document(response.json()["document_id"], tmp_path)
     fields_response = client.get(f"/api/documents/{response.json()['document_id']}/extract")
     assert fields_response.status_code == 200
     fields = fields_response.json()["fields"]

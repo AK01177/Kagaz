@@ -10,6 +10,48 @@ from api.auth import bearer, get_current_user
 from main import app
 
 
+@pytest.fixture
+def authorize_test_document():
+    """Add a database record for a file created by a storage-only upload test."""
+    import json
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+    from app.db.base import Base
+    from app.db.session import get_db
+    from app.models.document import Document, DocumentStatus
+
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    session = sessionmaker(bind=engine)()
+    previous = app.dependency_overrides.get(get_db)
+
+    def authorize(document_id, storage_dir, reviewer_id=None):
+        metadata = json.loads((storage_dir / "metadata" / f"{document_id}.json").read_text(encoding="utf-8"))
+        session.add(Document(
+            id=document_id,
+            organization_id=metadata["organization_id"],
+            uploaded_by=metadata["submitter_id"],
+            filename=metadata["filename"],
+            file_type=metadata["file_type"],
+            file_size=metadata["file_size"],
+            storage_path=metadata["storage_path"],
+            status=DocumentStatus(metadata["status"]),
+            assigned_reviewer_id=reviewer_id,
+            metadata_json=metadata,
+        ))
+        session.commit()
+        app.dependency_overrides[get_db] = lambda: session
+
+    yield authorize
+    if previous is None:
+        app.dependency_overrides.pop(get_db, None)
+    else:
+        app.dependency_overrides[get_db] = previous
+    session.close()
+    engine.dispose()
+
+
 @pytest.fixture(autouse=True)
 def no_real_embedding_calls(monkeypatch):
     """Tests must never reach the embedding provider or the language model (cost, quota, flakiness).

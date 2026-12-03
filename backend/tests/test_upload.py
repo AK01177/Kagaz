@@ -170,11 +170,12 @@ def test_file_size_boundary_with_multipart_overhead(client, pdf, extra, status):
     assert response.status_code == status
 
 
-def test_correct_classification_success(client, pdf):
+def test_correct_classification_success(client, pdf, tmp_path, authorize_test_document):
     # First upload a document
     upload_res = client.post("/api/documents", files={"file": ("invoice.pdf", pdf, "application/pdf")})
     assert upload_res.status_code == 201
     doc_id = upload_res.json()["document_id"]
+    authorize_test_document(doc_id, tmp_path, reviewer_id="user_1")
 
     reviewer_headers = {"Authorization": f"Bearer {token(role='REVIEWER')}"}
 
@@ -208,9 +209,10 @@ def test_correct_classification_success(client, pdf):
     assert get_res.json()["is_manually_corrected"] is True
 
 
-def test_correct_classification_invalid_category(client, pdf):
+def test_correct_classification_invalid_category(client, pdf, tmp_path, authorize_test_document):
     upload_res = client.post("/api/documents", files={"file": ("invoice.pdf", pdf, "application/pdf")})
     doc_id = upload_res.json()["document_id"]
+    authorize_test_document(doc_id, tmp_path, reviewer_id="user_1")
     reviewer_headers = {"Authorization": f"Bearer {token(role='REVIEWER')}"}
 
     patch_res = client.patch(

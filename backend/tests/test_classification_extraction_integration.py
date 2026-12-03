@@ -326,7 +326,7 @@ def test_04_structured_extraction_is_persisted(test_env, monkeypatch):
 # ---------------------------------------------------------------------------
 # Test 5: API response verification
 # ---------------------------------------------------------------------------
-def test_05_api_response_schema(test_env, monkeypatch):
+def test_05_api_response_schema(test_env, monkeypatch, authorize_test_document):
     """
     Test 5: Call GET /api/documents/{id}/extract and verify the exact schema:
     - document_id
@@ -359,6 +359,7 @@ def test_05_api_response_schema(test_env, monkeypatch):
     doc_id = res.json()["document_id"]
 
     # Call extraction API
+    authorize_test_document(doc_id, test_env["tmp_path"], reviewer_id="user_qa06")
     extract_res = client.get(
         f"/api/documents/{doc_id}/extract",
         headers=reviewer_headers,
@@ -442,7 +443,7 @@ def test_07_classification_failure_prevents_structured_extraction(test_env, monk
 # ---------------------------------------------------------------------------
 # Test 8: Structured extraction failure handling
 # ---------------------------------------------------------------------------
-def test_08_structured_extraction_failure_does_not_falsely_indicate_success(test_env, monkeypatch):
+def test_08_structured_extraction_failure_does_not_falsely_indicate_success(test_env, monkeypatch, authorize_test_document):
     """
     Test 8: Simulate structured extraction failure.
     Verify failure is handled clearly and metadata/API does NOT falsely report EXTRACTED.
@@ -480,6 +481,7 @@ def test_08_structured_extraction_failure_does_not_falsely_indicate_success(test
     assert "extracted_fields" not in meta
 
     # API response also reports CLASSIFIED with empty fields
+    authorize_test_document(doc_id, tmp_path, reviewer_id="user_qa06")
     extract_res = client.get(f"/api/documents/{doc_id}/extract", headers=reviewer_headers)
     assert extract_res.status_code == 200
     extract_body = extract_res.json()
@@ -561,7 +563,7 @@ def test_10_unsupported_category_handled_gracefully(test_env, monkeypatch):
 # ---------------------------------------------------------------------------
 # Test 11: Manual classification correction triggers re-extraction
 # ---------------------------------------------------------------------------
-def test_11_manual_correction_re_extracts_with_new_category(test_env, monkeypatch):
+def test_11_manual_correction_re_extracts_with_new_category(test_env, monkeypatch, authorize_test_document):
     """
     Test 11: When a reviewer corrects a document's classification (PATCH /classification),
     structured extraction is re-invoked with the updated category, updating stored fields.
@@ -592,6 +594,7 @@ def test_11_manual_correction_re_extracts_with_new_category(test_env, monkeypatc
         files={"file": ("invoice.pdf", _sample_invoice_pdf(), "application/pdf")},
     )
     doc_id = upload_res.json()["document_id"]
+    authorize_test_document(doc_id, test_env["tmp_path"], reviewer_id="user_qa06")
 
     # Now mock structured extraction for when reviewer corrects to financial
     def mock_reextract(text, doc_type):

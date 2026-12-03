@@ -210,7 +210,7 @@ def test_get_extract_returns_404_for_unknown_document(api_client):
     assert res.status_code == 404
 
 
-def test_get_extract_returns_empty_fields_when_not_yet_extracted(api_client):
+def test_get_extract_returns_empty_fields_when_not_yet_extracted(api_client, authorize_test_document):
     client, tmp_path = api_client
 
     # Upload a document with submitter token
@@ -222,6 +222,7 @@ def test_get_extract_returns_empty_fields_when_not_yet_extracted(api_client):
     )
     assert upload_res.status_code == 201
     doc_id = upload_res.json()["document_id"]
+    authorize_test_document(doc_id, tmp_path, reviewer_id="reviewer_1")
 
     # Retrieve extraction (reviewer token)
     extract_res = client.get(
@@ -235,7 +236,7 @@ def test_get_extract_returns_empty_fields_when_not_yet_extracted(api_client):
     assert body["confidence"] == {}
 
 
-def test_get_extract_returns_fields_when_metadata_has_extractions(api_client):
+def test_get_extract_returns_fields_when_metadata_has_extractions(api_client, authorize_test_document):
     client, tmp_path = api_client
 
     pdf = _pdf_bytes()
@@ -246,6 +247,7 @@ def test_get_extract_returns_fields_when_metadata_has_extractions(api_client):
     )
     assert upload_res.status_code == 201
     doc_id = upload_res.json()["document_id"]
+    authorize_test_document(doc_id, tmp_path, reviewer_id="reviewer_1")
 
     # Manually inject extraction data into the JSON metadata
     metadata_path = tmp_path / "metadata" / f"{doc_id}.json"

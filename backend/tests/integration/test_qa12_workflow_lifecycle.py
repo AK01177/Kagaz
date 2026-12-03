@@ -56,7 +56,7 @@ class TestSuccessfulApprovalAndRejectionPaths:
         rev2_hdr = qa12_world.headers(qa12_world.reviewer_2)
         app1_hdr = qa12_world.headers(qa12_world.approver_1)
         app2_hdr = qa12_world.headers(qa12_world.approver_2)
-        aud_hdr = qa12_world.headers(qa12_world.auditor)
+        aud_hdr = qa12_world.headers(qa12_world.submitter_1)
 
         # 1. Upload document via real intake API
         upload_res = qa12_client.post(

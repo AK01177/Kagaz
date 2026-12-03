@@ -9,11 +9,13 @@ import importlib
 import io
 import json
 import sys
+import time
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import jwt
 import pytest
 from fastapi import UploadFile
 from pypdf.errors import PdfReadError
@@ -119,25 +121,28 @@ class TestPasswordWhiteBox:
 
 class TestTokenCacheAndSessionWhiteBox:
     def test_token_cache_redis_roundtrip_and_failure_resilience(self, monkeypatch):
-        import fakeredis
-        fake = fakeredis.FakeRedis()
+        values = {}
+        fake = MagicMock()
+        fake.setex.side_effect = lambda key, ttl, value: values.update({key: value})
+        fake.get.side_effect = values.get
         monkeypatch.setattr(token_cache, "_client", None)
         monkeypatch.setenv("REDIS_URL", "redis://localhost:6379/0")
-        import redis as redis_pkg
-        monkeypatch.setattr(redis_pkg.Redis, "from_url", classmethod(lambda cls, *a, **kw: fake))
+        redis_pkg = SimpleNamespace(Redis=SimpleNamespace(from_url=lambda *args, **kwargs: fake))
+        monkeypatch.setitem(sys.modules, "redis", redis_pkg)
 
         client = token_cache.get_redis()
         assert client is fake
-        token_cache.cache_user("tok-1", {"id": "u1", "email": "u1@example.com"})
-        assert token_cache.get_cached_user("tok-1") == {"id": "u1", "email": "u1@example.com"}
+        token = jwt.encode({"exp": int(time.time()) + 120}, "x" * 32, algorithm="HS256")
+        token_cache.cache_user(token, {"id": "u1", "email": "u1@example.com"})
+        assert token_cache.get_cached_user(token) == {"id": "u1", "email": "u1@example.com"}
 
         # Cache read/write errors swallow safely
         broken = MagicMock()
         broken.get.side_effect = RuntimeError("redis down")
         broken.setex.side_effect = RuntimeError("redis down")
         monkeypatch.setattr(token_cache, "_client", broken)
-        assert token_cache.get_cached_user("tok-1") is None
-        token_cache.cache_user("tok-1", {"id": "u1"})  # must not raise
+        assert token_cache.get_cached_user(token) is None
+        token_cache.cache_user(token, {"id": "u1"})  # must not raise
         monkeypatch.setattr(token_cache, "_client", None)
 
     def test_get_db_all_connection_branches(self, monkeypatch):
@@ -594,8 +599,10 @@ class TestPipelineServicesWhiteBox:
             st.resolve("doc_missing")
 
     def test_main_production_startup_guards(self, monkeypatch):
+        import dotenv
         import main as main_module
         try:
+            monkeypatch.setattr(dotenv, "load_dotenv", lambda: None)
             monkeypatch.setenv("ENVIRONMENT", "production")
             monkeypatch.delenv("DATABASE_URL", raising=False)
             with pytest.raises(RuntimeError, match="Missing required environment variables"):
