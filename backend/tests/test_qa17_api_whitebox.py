@@ -481,6 +481,8 @@ class TestExtendedApiRoutesWhiteBox:
         # Download file 404 missing, 403 wrong reviewer, 200 happy path
         assert client_with_db.get("/api/documents/missing-doc/file").status_code == 404
 
+        doc.status = DocumentStatus.PENDING_APPROVAL
+        sqlite_db.commit()
         app.dependency_overrides[auth_api.get_current_user] = lambda: {
             "sub": "other-rev", "organization_id": "org-l", "role": "REVIEWER", "active": True, "permissions": ["documents:read"]
         }
