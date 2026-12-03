@@ -40,6 +40,8 @@ htmlcov/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+.mutmut-cache/
+mutants/
 
 # Application storage & runtime
 storage_data/

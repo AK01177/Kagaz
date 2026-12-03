@@ -134,6 +134,10 @@ Set-Location backend
 ..\.venv\Scripts\python.exe -m pytest tests -v
 ```
 
+### Mutation testing
+
+The latest targeted backend mutation run recorded a **mutation score of 85.79%**, with **471 killed and 78 surviving mutants**. The run selected 552 mutants; two timeouts and one suspicious result are excluded from the calculation. See the [QA-16 mutation report](docs/testing/mutation-test-report.md) for its scope and evidence.
+
 ### Frontend
 
 ```powershell

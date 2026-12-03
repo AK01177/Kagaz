@@ -6,7 +6,13 @@ This guide documents how to reproduce the targeted backend mutation-testing setu
 
 The configuration is maintained in `backend/setup.cfg`.
 
-## 2. Environment
+## Latest measured run
+
+The targeted run on **3 December 2026** achieved a **mutation score of 85.79%**: 471 killed and 78 survived out of 552 selected mutants. Two timeouts and one suspicious result are excluded from the calculation. See the [current report](mutation-test-report.md) and [comparison evidence](mutation-improvement-results.json).
+
+The latest verification used Python 3.12.10, pytest 9.2.0, and mutmut 3.10.0 on Windows. The versions below describe the original exercise.
+
+## 2. Original environment
 
 The verified environment used for this exercise:
 
@@ -57,6 +63,27 @@ The configuration restricts mutation generation to the selected critical backend
 
 ## 6. Inspect and Export Results
 
+### Reproduce the measured targeted selection
+
+```powershell
+mutmut run --max-children 2 `
+    "app.core.permissions.*" `
+    "app.crud.organization.*" `
+    "services.workflow.x__require_role*" `
+    "services.workflow.x__get_scoped_document*" `
+    "services.workflow.x__validate_invalid_transition*" `
+    "services.workflow.x__enforce_reassignment_rule*" `
+    "services.workflow.x__sync_sidecar_metadata*" `
+    "services.workflow.x__to_queue_item*" `
+    "services.workflow.x__review_queue_query*" `
+    "services.workflow.x__approval_queue_query*" `
+    "services.workflow.x_add_review_comment*"
+```
+
+The recorded 85.79% result used the `Mutant_Update` checkout identified in the report. A rerun against a different source revision can produce a different score.
+
+### Export evidence
+
 Inspect mutation results:
 
 ```powershell
@@ -70,6 +97,8 @@ mutmut results --all true > mutation-results.txt
 ```
 
 The exported file is retained as QA-16 raw evidence.
+
+Generated `.mutmut-cache/` and `mutants/` directories are ignored by Git. Archive the cache outside the repository when retaining a local copy; commit the tests, configuration, reports, and summarized evidence.
 
 ## 7. Targeted Mutation Verification
 

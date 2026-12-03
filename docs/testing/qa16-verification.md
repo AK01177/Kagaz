@@ -2,6 +2,14 @@
 
 ## 1. Purpose
 
+### Latest verification on 3 December 2026
+
+The selected suite, now including `tests/test_mutation_regressions.py`, passed with **268 passed, 9 skipped, 27 deselected, 2 xfailed, and 1 warning**. All **58 new regression cases passed**.
+
+The completed targeted mutation run checked **552 mutants**: **471 killed, 78 survived, 2 timed out, and 1 suspicious**. Its mutation score is **471 / (471 + 78) x 100 = 85.79%**. It killed **156 mutants that previously survived**. See the [current report](mutation-test-report.md) and [machine-readable comparison](mutation-improvement-results.json) for scope and mutant IDs.
+
+The ordinary selected suite also passed with the same counts after integrating the tests with `main` at `6435483`. This integration preserves shared reviewer queue visibility, policy-evidence visibility checks, and legacy actor identifiers. The remaining sections record the original exercise.
+
 Record the commands and results used to verify the selected backend test suite before and after the QA-16 regression-test improvement.
 
 ## 2. Focused Regression Test

@@ -1,161 +1,73 @@
-﻿# QA-16: Backend Mutation Testing Report
+# QA-16 Backend Mutation Testing Report
 
-## 1. Objective
+## Latest measured result
 
-Evaluate whether the backend test suite detects small defects in critical backend logic.
+The mutation score is **85.79%** for the targeted QA-16 run completed on **3 December 2026**. The tests killed 471 mutants and 78 survived.
 
-The mutation-testing scope covers:
+This measurement covers **552 selected mutants** from permission, organization CRUD, and workflow logic, out of 2,666 generated mutants. The measured checkout was `Mutant_Update` at `7f56e90` with the additional regression tests in the working tree.
 
-- Upload validation
-- Permission and role enforcement
-- Workflow authorization and transitions
-- Organization-related CRUD logic
+| Result in the targeted run | Count |
+| --- | ---: |
+| Killed | 471 |
+| Survived | 78 |
+| Timed out | 2 |
+| Suspicious | 1 |
+| **Total selected** | **552** |
 
-## 2. Environment
+The score uses mutants with definitive killed or survived results:
 
-| Component | Version / Configuration |
-|---|---|
-| Python | 3.13.3 |
-| pytest | 9.1.1 |
-| mutmut | 3.10.0 |
-| Operating system | Windows |
-| Process isolation | spawn |
+```text
+Mutation score = Killed / (Killed + Survived) x 100
+               = 471 / (471 + 78) x 100
+               = 85.79%
+```
 
-## 3. Mutation Testing Configuration
+The two timeouts and one suspicious result are excluded from the denominator. The remaining 2,114 generated mutants were outside this rerun.
 
-The configuration is maintained in `backend/setup.cfg`.
+## Test improvements
 
-Source paths:
+The branch adds 58 regression cases in `backend/tests/test_mutation_regressions.py`, alongside stronger upload and workflow tests. Coverage includes:
 
-- `services`
-- `app`
+- Explicit permission grants, malformed grants, and active-account authorization.
+- Organization persistence, tenant lookup, slug normalization, and collisions.
+- Queue status, assignment, classification, ordering, and tenant boundaries.
+- Reviewer claims, handovers, resubmissions, and human approval decisions.
+- Transition history, audit attribution, decision reasons, revisions, and transaction rollback.
+- Review comments, document evidence, and metadata sidecar synchronization.
+- Upload persistence, extraction metadata, validation errors, and cleanup after failures.
 
-Target modules:
+Compared with the saved cache, **156 previously surviving mutants were killed**. No previously killed mutant in the comparison survived the rerun.
 
-- `services/upload.py`
-- `app/core/permissions.py`
-- `services/workflow.py`
-- `app/crud/organization.py`
+For the same 382 mutants with definitive outcomes in both snapshots, the score increased from **40.58%** (155 killed, 227 survived) to **81.41%** (311 killed, 71 survived). The 85.79% headline also includes newly evaluated mutants.
 
-The selected test suite includes upload, role-permission, RBAC security, workflow state-machine, workflow-permission, and workflow-transition tests.
+## Test verification
 
-Some tests dependent on external classification/API services were excluded to obtain a reproducible baseline.
-
-## 4. Baseline Test Results
-
-The selected test suite was executed before mutation testing.
-
-| Result | Count |
-|---|---:|
-| Passed | 148 |
-| Skipped | 7 |
-| Deselected | 27 |
+| Selected test suite result | Count |
+| --- | ---: |
+| Passed | 268 |
+| Failed | 0 |
+| Skipped | 9 |
+| Deselected by the existing mutation configuration | 27 |
 | Expected failures | 2 |
 | Warnings | 1 |
 
-The baseline completed successfully.
+All 58 new regression cases passed. Runtime versions were Python 3.12.10, pytest 9.2.0, and mutmut 3.10.0 on Windows, using spawn process isolation and two mutation workers.
 
-## 5. Mutation Results
+## Configuration and evidence
 
-The exported mutation-results file contains 2,666 mutant entries.
+`backend/setup.cfg` retains the four mutation target modules:
 
-| Mutation status | Count |
-|---|---:|
-| Killed | 1,205 |
-| Survived | 986 |
-| Timed out | 127 |
-| No tests | 97 |
-| Suspicious | 60 |
-| Not checked | 175 |
-| Segfault | 16 |
-| **Total** | **2,666** |
+- `services/upload.py`
+- `services/workflow.py`
+- `app/core/permissions.py`
+- `app/crud/organization.py`
 
-### Observed mutation score
+The latest rerun selected permission and organization mutants plus the workflow functions listed in the [reproduction guide](qa16-mutation-testing.md). Upload remains part of the configured scope and selected ordinary test suite.
 
-The observed score is calculated using killed and survived mutants:
+The [machine-readable comparison](mutation-improvement-results.json) records the mutant IDs, before/after outcomes, test results, and calculation. Its conditional projection is separate from the measured targeted score.
 
-Mutation score = Killed / (Killed + Survived) × 100
+The generated `.mutmut-cache/` is archived locally outside Git. The older `backend/mutation-results.txt` retains the earlier incomplete run, whose observed score was 55.0%; it is historical evidence for a different result set.
 
-= 1,205 / (1,205 + 986) × 100
+## Compatibility with main
 
-= **55.0%**
-
-This score excludes mutants that timed out, had no tests, were suspicious, were not checked, or encountered segmentation faults.
-
-## 6. Mutation Analysis
-
-A maximum of ten representative mutants was inspected.
-
-Examples included:
-
-- Changes to upload file-opening modes in image and PDF validation.
-- Changes to workflow authorization identity checks.
-- Changes to document-not-found error messages.
-- Changes to submitter-ownership error codes and messages.
-
-The upload validation mutants inspected were killed by the existing test suite.
-
-Some error-message and error-code-only mutants were not checked in the exported results. They have not been classified as equivalent mutants.
-
-### Identified test gap
-
-The mutation:
-
-`services.workflow.x__require_role__mutmut_7`
-
-changed the fallback for a missing actor subject.
-
-The original authorization logic rejects an actor whose subject is missing or blank. A regression test was added to verify that this behaviour is preserved.
-
-The new parameterized test checks:
-
-- Missing `sub` field
-- Empty `sub` value
-- Whitespace-only `sub` value
-
-Each case verifies HTTP 403 and the `WORKFLOW_FORBIDDEN` error code.
-
-The targeted mutation was subsequently killed after adding this regression test.
-
-## 7. Post-change Test Verification
-
-After adding the regression test, the selected test suite was executed again.
-
-| Result | Before | After |
-|---|---:|---:|
-| Passed | 148 | 151 |
-| Skipped | 7 | 7 |
-| Deselected | 27 | 27 |
-| Expected failures | 2 | 2 |
-| Warnings | 1 | 1 |
-
-The post-change result was:
-
-**151 passed, 7 skipped, 27 deselected, 2 xfailed, 1 warning.**
-
-The three additional passing cases correspond to the new parameterized actor-identity regression test.
-
-## 8. Execution Limitations
-
-The mutation run did not finish cleanly.
-
-The execution encountered Windows memory and paging-file errors. Some mutants remained unchecked, and some produced segmentation faults or timeouts.
-
-Therefore:
-
-- The exported status counts are retained as observed evidence.
-- The 55.0% score is an observed score for killed versus survived mutants, not a complete-suite success claim.
-- Timed-out, suspicious, unchecked, and segmentation-fault mutants require separate investigation.
-- Tool execution failures are not treated as evidence that the tests passed or failed to detect a defect.
-
-## 9. Conclusion
-
-The mutation-testing exercise evaluated the sensitivity of selected backend tests across upload validation, authorization, and workflow logic.
-
-The existing tests killed many generated mutants, while surviving mutants highlighted areas for further review.
-
-The most concrete improvement from this exercise was the addition of regression tests for missing and blank actor identities in workflow role enforcement.
-
-The selected test suite passed after the improvement, increasing from 148 to 151 passing tests.
-
-The mutation results also demonstrate that mutation testing must be interpreted alongside execution status: timeouts, unchecked mutants, suspicious results, and tool failures must not be mistaken for successful test detection.
+The PR preserves the subsequent fixes on `main`, including shared reviewer queue visibility, policy-evidence visibility checks, and unchanged legacy actor identifiers. The ordinary selected suite passed again with the same counts after integration with `main` at `6435483`. The 85.79% mutation result belongs to the measured checkout identified above.

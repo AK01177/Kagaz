@@ -69,6 +69,14 @@ From `backend`:
 
 Covers health, extraction, upload persistence, extraction compatibility, file validation, rollback, identity attribution and authentication rejection paths.
 
+### Mutation testing
+
+The latest targeted QA-16 run achieved a **mutation score of 85.79%**: **471 killed / (471 killed + 78 survived)**. It checked 552 selected permission, organization CRUD, and workflow mutants; two timeouts and one suspicious result are excluded from the score.
+
+The selected ordinary test suite passed with **268 passed, 9 skipped, 27 deselected, and 2 expected failures**. The tests killed **156 previously surviving mutants**.
+
+See the [mutation report](../docs/testing/mutation-test-report.md), [verification record](../docs/testing/qa16-verification.md), and [reproduction guide](../docs/testing/qa16-mutation-testing.md) for the measured checkout, scope, and commands. Generated `.mutmut-cache/` files stay outside Git.
+
 ## Database Migrations
 
 Alembic manages migrations for PostgreSQL:
