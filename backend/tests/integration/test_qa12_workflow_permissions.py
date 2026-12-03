@@ -41,7 +41,7 @@ ROLE_WORKFLOW_MATRIX = [
         "assign",
         "POST",
         DocumentStatus.SUBMITTED,
-        {"auto_route": True},
+        {},
         {"reviewer_1"},
         {"submitter_1", "approver_1", "compliance", "auditor", "org_admin", "system_admin"},
     ),
@@ -133,10 +133,11 @@ class TestWorkflowRoleRestrictions:
                 revision_number=1,
             )
             actor = getattr(qa12_world, role_attr)
+            request_payload = {"reviewer_id": actor.id} if endpoint == "assign" else payload
             res = qa12_client.request(
                 method,
                 f"/api/documents/{doc.id}/{endpoint}",
-                json=payload,
+                json=request_payload,
                 headers=qa12_world.headers(actor),
             )
             assert res.status_code == 403, f"{role_attr} calling {endpoint} got {res.status_code}: {res.text}"
@@ -157,10 +158,11 @@ class TestWorkflowRoleRestrictions:
                 revision_number=1,
             )
             actor = getattr(qa12_world, role_attr)
+            request_payload = {"reviewer_id": actor.id} if endpoint == "assign" else payload
             res = qa12_client.request(
                 method,
                 f"/api/documents/{doc.id}/{endpoint}",
-                json=payload,
+                json=request_payload,
                 headers=qa12_world.headers(actor),
             )
             assert res.status_code in {200, 201}, f"{role_attr} calling {endpoint} failed {res.status_code}: {res.text}"

@@ -554,3 +554,27 @@ def test_require_role_rejects_missing_or_empty_actor_subject(actor: dict) -> Non
 
     assert exc_info.value.status_code == 403
     assert exc_info.value.code == "WORKFLOW_FORBIDDEN"
+
+
+def test_workflow_error_preserves_exception_message_and_details() -> None:
+    details = {"document_id": "doc-1"}
+    error = WorkflowError(409, "INVALID_TRANSITION", "Cannot approve", details)
+
+    assert str(error) == "Cannot approve"
+    assert error.status_code == 409
+    assert error.code == "INVALID_TRANSITION"
+    assert error.message == "Cannot approve"
+    assert error.details == details
+
+
+def test_require_role_rejects_missing_role_with_unknown_label() -> None:
+    with pytest.raises(WorkflowError) as exc_info:
+        _require_role(
+            {"sub": "user-1", "active": True},
+            allowed_roles={"SUBMITTER"},
+            action_label="submit a document",
+        )
+
+    assert exc_info.value.status_code == 403
+    assert exc_info.value.code == "WORKFLOW_FORBIDDEN"
+    assert "Role 'UNKNOWN' is not authorized to submit a document." == exc_info.value.message
