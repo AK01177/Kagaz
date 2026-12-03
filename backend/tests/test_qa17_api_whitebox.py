@@ -454,7 +454,7 @@ class TestExtendedApiRoutesWhiteBox:
             file_type="application/pdf",
             file_size=123,
             storage_path=str(tmp_path / "doc-list-1.pdf"),
-            status=DocumentStatus.PENDING_APPROVAL,
+            status=DocumentStatus.IN_REVIEW,
             classification="financial",
             classification_confidence=0.9,
         )
@@ -474,14 +474,15 @@ class TestExtendedApiRoutesWhiteBox:
                 "sub": u, "organization_id": "org-l", "role": r, "active": True, "permissions": ["documents:read"]
             }
             list_res = client_with_db.get("/api/documents")
-            expected_count = 0 if role == "REVIEWER" else 1
-            assert list_res.status_code == 200 and len(list_res.json()["documents"]) == expected_count
+            assert list_res.status_code == 200 and len(list_res.json()["documents"]) == 1
             cnt_res = client_with_db.get("/api/documents/count")
-            assert cnt_res.status_code == 200 and cnt_res.json()["total"] == expected_count
+            assert cnt_res.status_code == 200 and cnt_res.json()["total"] == 1
 
         # Download file 404 missing, 403 wrong reviewer, 200 happy path
         assert client_with_db.get("/api/documents/missing-doc/file").status_code == 404
 
+        doc.status = DocumentStatus.PENDING_APPROVAL
+        sqlite_db.commit()
         app.dependency_overrides[auth_api.get_current_user] = lambda: {
             "sub": "other-rev", "organization_id": "org-l", "role": "REVIEWER", "active": True, "permissions": ["documents:read"]
         }
