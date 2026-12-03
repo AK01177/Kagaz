@@ -34,7 +34,12 @@ def client(monkeypatch, tmp_path):
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter-key")
     
     from services.classification import ClassificationResult, DocumentCategory
+    from services.structured_extraction import StructuredExtractionError
     monkeypatch.setattr("services.upload.classify_document", lambda text: ClassificationResult(category=DocumentCategory.INVOICE, confidence=0.95))
+    def no_structured_extraction(*args, **kwargs):
+        raise StructuredExtractionError("Structured extraction is not part of these tests")
+    monkeypatch.setattr("services.upload.extract_structured_fields", no_structured_extraction)
+    monkeypatch.setattr("api.documents.extract_structured_fields", no_structured_extraction)
 
     app.dependency_overrides[get_db] = lambda: None
     try:

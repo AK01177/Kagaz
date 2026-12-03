@@ -25,11 +25,13 @@ def test_submitter_sees_only_own_documents():
     assert not can_view_document(doc(), "sub2", "SUBMITTER")
 
 
-def test_reviewer_sees_assigned_or_queued_documents_only():
+def test_reviewer_sees_the_organization_review_queue():
     assert can_view_document(doc(assigned_reviewer_id="r1"), "r1", "REVIEWER")
     assert can_view_document(doc(status=DocumentStatus.SUBMITTED), "r1", "REVIEWER")  # unassigned, in queue
+    assert can_view_document(doc(status=DocumentStatus.IN_REVIEW, assigned_reviewer_id="r2"), "r1", "REVIEWER")
+    assert can_view_document(doc(status=DocumentStatus.CHANGES_REQUESTED, assigned_reviewer_id="r2"), "r1", "REVIEWER")
     assert not can_view_document(doc(), "r1", "REVIEWER")  # not submitted yet
-    assert not can_view_document(doc(status=DocumentStatus.SUBMITTED, assigned_reviewer_id="r2"), "r1", "REVIEWER")
+    assert not can_view_document(doc(status=DocumentStatus.PENDING_APPROVAL, assigned_reviewer_id="r2"), "r1", "REVIEWER")
 
 
 def test_approver_sees_assigned_or_queued_documents_only():

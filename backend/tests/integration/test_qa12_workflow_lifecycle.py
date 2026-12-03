@@ -108,10 +108,10 @@ class TestSuccessfulApprovalAndRejectionPaths:
         assert assign_body["last_transition"]["action"] == "ASSIGN_REVIEWER"
         assert assign_body["audit_event"]["event_type"] == "REVIEWER_ASSIGNED"
 
-        # Reviewer 2 must NOT see Reviewer 1's assigned document in their review queue
+        # Reviewers share visibility into active work in their organization.
         rq_rev2 = qa12_client.get("/api/documents/workflow/review-queue", headers=rev2_hdr)
         assert rq_rev2.status_code == 200
-        assert doc_id not in {item["document_id"] for item in rq_rev2.json()["items"]}
+        assert doc_id in {item["document_id"] for item in rq_rev2.json()["items"]}
 
         # 4. Reviewer inspects review detail and adds a review comment
         detail_res = qa12_client.get(f"/api/documents/{doc_id}/review", headers=rev1_hdr)

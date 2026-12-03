@@ -983,15 +983,11 @@ def _review_queue_query(
             )
     else:
         allowed_statuses = REVIEWER_QUEUE_STATUSES
+        # Reviewers share queue visibility. Assignment is enforced when an action
+        # changes workflow state, so a newly invited reviewer can safely inspect
+        # documents routed before their membership was created.
         if assigned_to_me:
             query = query.filter(Document.assigned_reviewer_id == actor_id)
-        else:
-            query = query.filter(
-                or_(
-                    Document.assigned_reviewer_id == actor_id,
-                    (Document.status == DocumentStatus.SUBMITTED) & (Document.assigned_reviewer_id.is_(None)),
-                )
-            )
 
     if actor_role in ADMIN_OVERRIDE_ROLES and assigned_to_me:
         query = query.filter(

@@ -428,3 +428,278 @@ class TestPoliciesAndDocumentsWhiteBox:
         finally:
             app.dependency_overrides.clear()
             app.dependency_overrides.update(saved)
+
+
+# ---------------------------------------------------------------------------
+# 4. Extended White-Box API Edges: Documents List/File, Admin, Policies & Auth (QA-17)
+# ---------------------------------------------------------------------------
+
+class TestExtendedApiRoutesWhiteBox:
+    def test_list_count_and_download_documents_paths(self, client_with_db, sqlite_db, tmp_path, monkeypatch):
+        org = Organization(id="org-l", name="List Org", slug="list-org")
+        other_org = Organization(id="org-other", name="Other Org", slug="other-org")
+        u_sub = User(id="sub-l", email="subl@x.com", is_active=True)
+        u_rev = User(id="rev-l", email="revl@x.com", is_active=True)
+        u_app = User(id="app-l", email="appl@x.com", is_active=True)
+        sqlite_db.add_all([org, other_org, u_sub, u_rev, u_app])
+        sqlite_db.flush()
+
+        doc = Document(
+            id="doc-list-1",
+            organization_id="org-l",
+            uploaded_by="sub-l",
+            assigned_reviewer_id="rev-l",
+            assigned_approver_id="app-l",
+            filename="inv.pdf",
+            file_type="application/pdf",
+            file_size=123,
+            storage_path=str(tmp_path / "doc-list-1.pdf"),
+            status=DocumentStatus.PENDING_APPROVAL,
+            classification="financial",
+            classification_confidence=0.9,
+        )
+        sqlite_db.add(doc)
+        sqlite_db.commit()
+        (tmp_path / "doc-list-1.pdf").write_bytes(_make_pdf("List download test"))
+
+        # Empty organization_id -> 403
+        app.dependency_overrides[auth_api.get_current_user] = lambda: {
+            "sub": "sub-l", "organization_id": "", "role": "SUBMITTER", "active": True, "permissions": ["documents:read"]
+        }
+        assert client_with_db.get("/api/documents").status_code == 403
+
+        # SUBMITTER, REVIEWER, APPROVER document list & count queries
+        for role, uid in [("SUBMITTER", "sub-l"), ("REVIEWER", "rev-l"), ("APPROVER", "app-l")]:
+            app.dependency_overrides[auth_api.get_current_user] = lambda r=role, u=uid: {
+                "sub": u, "organization_id": "org-l", "role": r, "active": True, "permissions": ["documents:read"]
+            }
+            list_res = client_with_db.get("/api/documents")
+            expected_count = 0 if role == "REVIEWER" else 1
+            assert list_res.status_code == 200 and len(list_res.json()["documents"]) == expected_count
+            cnt_res = client_with_db.get("/api/documents/count")
+            assert cnt_res.status_code == 200 and cnt_res.json()["total"] == expected_count
+
+        # Download file 404 missing, 403 wrong reviewer, 200 happy path
+        assert client_with_db.get("/api/documents/missing-doc/file").status_code == 404
+
+        app.dependency_overrides[auth_api.get_current_user] = lambda: {
+            "sub": "other-rev", "organization_id": "org-l", "role": "REVIEWER", "active": True, "permissions": ["documents:read"]
+        }
+        assert client_with_db.get("/api/documents/doc-list-1/file").status_code == 403
+
+        app.dependency_overrides[auth_api.get_current_user] = lambda: {
+            "sub": "sub-l", "organization_id": "org-l", "role": "SUBMITTER", "active": True, "permissions": ["documents:read"]
+        }
+        dl_res = client_with_db.get("/api/documents/doc-list-1/file")
+        assert dl_res.status_code == 200 and dl_res.headers["content-type"] == "application/pdf"
+
+        # 503 when db is None on list & count
+        saved_db = app.dependency_overrides[get_db]
+        app.dependency_overrides[get_db] = lambda: None
+        assert client_with_db.get("/api/documents").status_code == 503
+        assert client_with_db.get("/api/documents/count").status_code == 503
+        app.dependency_overrides[get_db] = saved_db
+
+    def test_documents_error_and_fallback_edge_branches(self, client_with_db, sqlite_db, tmp_path, monkeypatch):
+        org = Organization(id="org-e", name="Err Org", slug="err-org")
+        owner = User(id="sub-e", email="sube@x.com", is_active=True)
+        reviewer = User(id="rev-e", email="reve@x.com", is_active=True)
+        sqlite_db.add_all([org, owner, reviewer])
+        sqlite_db.flush()
+        sqlite_db.add(Document(
+            id="doc_e1", organization_id="org-e", uploaded_by="sub-e", assigned_reviewer_id="rev-e",
+            filename="doc_e1.pdf", file_type="application/pdf", file_size=1,
+            storage_path=str(tmp_path / "doc_e1.pdf"), status=DocumentStatus.UPLOADED,
+        ))
+        sqlite_db.commit()
+
+        meta_dir = tmp_path / "metadata"
+        meta_dir.mkdir(exist_ok=True)
+        (meta_dir / "doc_bad_json.json").write_text("{corrupt json", encoding="utf-8")
+
+        app.dependency_overrides[auth_api.get_current_user] = lambda: {
+            "sub": "rev-e",
+            "organization_id": "org-e",
+            "role": "REVIEWER",
+            "active": True,
+            "permissions": [
+                "documents:read",
+                "documents:correct_classification",
+                "documents:read_extraction",
+                "documents:run_extraction",
+                "documents:validate",
+            ],
+        }
+
+        # Corrupt JSON metadata -> 500
+        assert client_with_db.get("/api/documents/doc_bad_json").status_code == 500
+        assert client_with_db.post("/api/documents/doc_bad_json/classify").status_code == 500
+
+        # Missing docs -> 404
+        assert client_with_db.post("/api/documents/missing-doc/classify").status_code == 404
+        assert client_with_db.post("/api/documents/missing-doc/validate").status_code == 404
+
+        # Extract errors: ExtractionError -> 422, unknown category classification failure -> 422, save_metadata crash -> 500
+        (meta_dir / "doc_e1.json").write_text(
+            json.dumps({"document_id": "doc_e1", "organization_id": "org-e", "submitter_id": "sub-e", "category": "unknown", "status": "UPLOADED"}),
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(documents_api, "extract_text", MagicMock(side_effect=ExtractionError("unreadable")))
+        assert client_with_db.post("/api/documents/doc_e1/extract").status_code == 422
+
+        monkeypatch.setattr(documents_api, "extract_text", lambda *_a: "text")
+        monkeypatch.setattr(documents_api, "classify_document", MagicMock(side_effect=ClassificationError("fail")))
+        assert client_with_db.post("/api/documents/doc_e1/extract").status_code == 422
+
+        # ClassificationError skipped or unexpected exception -> 500 in /classify
+        monkeypatch.setattr(documents_api, "classify_document", MagicMock(side_effect=RuntimeError("boom")))
+        assert client_with_db.post("/api/documents/doc_e1/classify").status_code == 500
+
+        # save_metadata failure on /classify -> 500
+        monkeypatch.setattr(documents_api, "classify_document", lambda _t: ClassificationResult(category=DocumentCategory.FINANCIAL, confidence=0.9))
+        monkeypatch.setattr(documents_api, "extract_structured_fields", MagicMock(side_effect=StructuredExtractionError("no")))
+        monkeypatch.setattr(documents_api, "save_metadata", MagicMock(side_effect=OSError("disk err")))
+        assert client_with_db.post("/api/documents/doc_e1/classify").status_code == 500
+
+    def test_admin_policies_rag_and_auth_error_branches(self, client_with_db, sqlite_db, tmp_path, monkeypatch):
+        from app.api.routes import policies as rag_policies_route
+        from services import policy_retrieval
+
+        org = Organization(id="org-ad", name="Ad Org", slug="ad-org")
+        u_adm = User(id="adm-1", email="adm@x.com", is_active=True)
+        sqlite_db.add_all([org, u_adm])
+        sqlite_db.commit()
+
+        app.dependency_overrides[auth_api.get_current_user] = lambda: {
+            "sub": "adm-1",
+            "organization_id": "org-ad",
+            "role": "ORG_ADMIN",
+            "active": True,
+            "permissions": ["admin:org_read", "admin:users_read", "admin:users_manage", "policies:admin", "policies:read"],
+        }
+
+        # Admin edge branches: non-invitable role (AUDITOR -> 422), collision exhaustion (-> 503), empty PUT (-> 422), missing org (-> 404)
+        assert client_with_db.post("/api/admin/invites", json={"role": "AUDITOR"}).status_code == 422
+        assert client_with_db.put("/api/admin/users/adm-1", json={}).status_code == 422
+
+        # Force invite code collision across all 5 retries
+        from app.api.routes import admin as admin_route
+        sqlite_db.add(OrganizationInvite(organization_id="org-ad", code="KGZ-DUP", role=MembershipRole.REVIEWER, created_by="adm-1"))
+        sqlite_db.commit()
+        monkeypatch.setattr(admin_route, "_new_invite_code", lambda: "KGZ-DUP")
+        assert client_with_db.post("/api/admin/invites", json={"role": "REVIEWER"}).status_code == 503
+
+        # Missing org on GET /api/admin/organization -> 404
+        app.dependency_overrides[auth_api.get_current_user] = lambda: {
+            "sub": "adm-1", "organization_id": "missing-org", "role": "ORG_ADMIN", "active": True,
+            "permissions": ["admin:org_read", "admin:users_manage", "policies:admin", "policies:read"],
+        }
+        assert client_with_db.get("/api/admin/organization").status_code == 404
+
+        # Policies RAG route edges: blank metadata -> 422, duplicate version -> 409, retry missing/non-failed, retrieve empty
+        app.dependency_overrides[auth_api.get_current_user] = lambda: {
+            "sub": "adm-1", "organization_id": "org-ad", "role": "ORG_ADMIN", "active": True,
+            "permissions": ["policies:admin", "policies:read"],
+        }
+        res_blank = client_with_db.post(
+            "/api/policies/ingest",
+            data={"policy_name": "   ", "version": "1.0"},
+            files={"file": ("p.txt", b"Rule 1", "text/plain")},
+        )
+        assert res_blank.status_code == 422
+
+        # _index_in_background with missing policy and exception handling
+        rag_policies_route._index_in_background(sqlite_db.get_bind(), "missing", "missing", "p.txt", "org-ad")
+
+        doc_other = Document(
+            id="src-other-org", organization_id="other-org", uploaded_by="u1",
+            filename="s.pdf", file_type="application/pdf", file_size=1, storage_path="/s", status=DocumentStatus.UPLOADED,
+        )
+        pol = Policy(id="pol-r", organization_id="org-ad", name="Pol", domain="financial", current_version="v1", classification=PolicyClassification.INTERNAL)
+        ver_act = PolicyVersion(id="ver-act", policy_id="pol-r", version="v1", status=PolicyVersionStatus.ACTIVE)
+        ver_fail_nosrc = PolicyVersion(id="ver-nosrc", policy_id="pol-r", version="v2", status=PolicyVersionStatus.FAILED, source_document_id="src-other-org")
+        sqlite_db.add_all([doc_other, pol, ver_act, ver_fail_nosrc])
+        sqlite_db.commit()
+
+        assert client_with_db.post("/api/policies/pol-r/versions/ver-act/retry").status_code == 409
+        assert client_with_db.post("/api/policies/pol-r/versions/ver-nosrc/retry").status_code == 404
+
+        # Duplicate policy version -> 409 on ingest
+        res_dup = client_with_db.post(
+            "/api/policies/ingest",
+            data={"policy_name": "Pol", "version": "v1", "domain": "financial"},
+            files={"file": ("p.txt", b"Rule 1", "text/plain")},
+        )
+        assert res_dup.status_code == 409
+
+        # retrieve returning non-results outcome message (line 463)
+        monkeypatch.setattr(rag_policies_route, "create_query_embedding", lambda _q: [0.1, 0.2])
+        monkeypatch.setattr(rag_policies_route, "retrieve_policy_evidence", lambda *_a, **_kw: policy_retrieval.RetrievalResult("no_results", []))
+        ret_res = client_with_db.post("/api/policies/retrieve", json={"query": "anything"})
+        assert ret_res.status_code == 200 and ret_res.json()["outcome"] == "no_results"
+
+    def test_auth_admin_and_policy_validation_100_percent_edges(self, client_with_db, sqlite_db, monkeypatch):
+        from fastapi import HTTPException
+
+        # 1. auth dependencies & guards
+        assert auth_api.get_active_organization_id({"organization_id": " org-1 "}) == "org-1"
+        assert auth_api._require_role_access({"role": "REVIEWER"}, {"REVIEWER"}, forbidden_code="E", message="M")["role"] == "REVIEWER"
+        approver_id = {"role": "APPROVER", "permissions": ["workflow:decide"]}
+        admin_id = {"role": "ORG_ADMIN", "permissions": ["admin:users_manage"]}
+        assert auth_api.require_approver(approver_id) is approver_id
+        assert auth_api.require_org_admin(admin_id) is admin_id
+        assert auth_api.require_workflow_actor(approver_id) is approver_id
+
+        # db=None 503 on /organizations and /invites/redeem
+        monkeypatch.setattr(
+            auth_api,
+            "_supabase_user_from_token",
+            lambda _tok: {"id": "sb-u", "email": "u@org.com", "email_confirmed_at": "2026-12-01T00:00:00Z"},
+        )
+        hdr = {"Authorization": "Bearer tok"}
+        saved_db = app.dependency_overrides[get_db]
+        app.dependency_overrides[get_db] = lambda: None
+        assert client_with_db.post("/api/auth/organizations", json={"name": "Org X"}, headers=hdr).status_code == 503
+        assert client_with_db.post("/api/auth/invites/redeem", json={"code": "ABC"}, headers=hdr).status_code == 503
+        app.dependency_overrides[get_db] = saved_db
+
+        # Inactive user & linked subject on /organizations and /invites/redeem
+        inactive_u = User(id="inact-1", email="inact@org.com", provider="supabase", provider_subject="sb-inact", is_active=False)
+        org = Organization(id="org-pv", name="PV Org", slug="pv-org")
+        u_owner = User(id="own-1", email="own@org.com", is_active=True)
+        sqlite_db.add_all([inactive_u, org, u_owner])
+        sqlite_db.flush()
+        sqlite_db.add(OrganizationInvite(organization_id="org-pv", code="KGZ-PV", role=MembershipRole.SUBMITTER, created_by="own-1"))
+        sqlite_db.add(
+            Document(
+                id="doc-pv", organization_id="org-pv", uploaded_by="own-1", assigned_reviewer_id="other-rev",
+                filename="pv.pdf", file_type="application/pdf", file_size=1, storage_path="/pv", status=DocumentStatus.PENDING_APPROVAL,
+            )
+        )
+        sqlite_db.commit()
+
+        monkeypatch.setattr(
+            auth_api,
+            "_supabase_user_from_token",
+            lambda _tok: {"id": "sb-inact", "email": "inact@org.com", "email_confirmed_at": "2026-12-01T00:00:00Z"},
+        )
+        assert client_with_db.post("/api/auth/organizations", json={"name": "Org X"}, headers=hdr).status_code == 403
+        assert client_with_db.post("/api/auth/invites/redeem", json={"code": "KGZ-PV"}, headers=hdr).status_code == 403
+
+        monkeypatch.setattr(
+            auth_api,
+            "_supabase_user_from_token",
+            lambda _tok: {"id": "sb-other", "email": "inact@org.com", "email_confirmed_at": "2026-12-01T00:00:00Z"},
+        )
+        assert client_with_db.post("/api/auth/invites/redeem", json={"code": "KGZ-PV"}, headers=hdr).status_code == 409
+
+        # 2. admin.py line 71 (empty active org) & policy_validation.py line 30 (403 unassigned doc)
+        app.dependency_overrides[auth_api.get_current_user] = lambda: {
+            "sub": "adm-empty", "organization_id": "", "role": "ORG_ADMIN", "active": True, "permissions": ["admin:org_read"]
+        }
+        assert client_with_db.get("/api/admin/organization").status_code == 403
+
+        app.dependency_overrides[auth_api.get_current_user] = lambda: {
+            "sub": "rev-unassigned", "organization_id": "org-pv", "role": "REVIEWER", "active": True, "permissions": ["documents:validate_policy"]
+        }
+        assert client_with_db.post("/api/documents/doc-pv/validate-policy").status_code == 403

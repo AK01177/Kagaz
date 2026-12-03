@@ -11,6 +11,7 @@ from sqlalchemy.sql.dml import Update
 
 from api import auth, documents
 from app.api.routes import policies
+from app.models.document import DocumentStatus
 from app.models.invite import OrganizationInvite
 from app.models.membership import MembershipRole
 from app.models.membership import Membership
@@ -45,8 +46,11 @@ def test_unavailable_owner_sources_do_not_guess_an_owner(monkeypatch):
     assert documents._lookup_document_owner("missing", None, db) is None
 
 
-def test_reviewer_cannot_view_document_assigned_to_someone_else(db_session, security_world):
+def test_reviewer_can_view_shared_queue_but_not_other_assigned_work(db_session, security_world):
     security_world.doc_a1.assigned_reviewer_id = security_world.reviewer_a.id
+    db_session.flush()
+    documents._assert_document_visible({"role": "REVIEWER", "sub": "someone-else"}, security_world.doc_a1.id, db_session)
+    security_world.doc_a1.status = DocumentStatus.PENDING_APPROVAL
     db_session.flush()
     with pytest.raises(HTTPException) as error:
         documents._assert_document_visible({"role": "REVIEWER", "sub": "someone-else"}, security_world.doc_a1.id, db_session)

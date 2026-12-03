@@ -381,7 +381,7 @@ class TestAuditImmutabilityScopingAndFailures:
         assert client.get(
             f"/api/audit/{doc.id}",
             headers=_auth_header(actors["rev_2"], actors["org_a"], "REVIEWER"),
-        ).status_code == 403
+        ).status_code == 200
         assert client.get(
             f"/api/audit/{doc.id}",
             headers=_auth_header(actors["sub_1"], actors["org_a"], "SUBMITTER"),

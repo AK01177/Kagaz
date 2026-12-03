@@ -143,10 +143,11 @@ def _visible_documents_query(db: Session, user: dict):
     if role == "SUBMITTER":
         query = query.filter(Document.uploaded_by == actor_id)
     elif role == "REVIEWER":
-        query = query.filter(or_(
-            Document.assigned_reviewer_id == actor_id,
-            (Document.assigned_reviewer_id.is_(None)) & (Document.status == DocumentStatus.SUBMITTED),
-        ))
+        query = query.filter(Document.status.in_((
+            DocumentStatus.SUBMITTED,
+            DocumentStatus.IN_REVIEW,
+            DocumentStatus.CHANGES_REQUESTED,
+        )))
     elif role == "APPROVER":
         query = query.filter(or_(
             Document.assigned_approver_id == actor_id,
@@ -259,7 +260,7 @@ def _assert_document_visible(user: dict, document_id: str, db: Optional[Session]
             status_code=403,
             detail={
                 "code": "DOCUMENT_ACCESS_FORBIDDEN",
-                "message": "This document is not assigned to you.",
+                "message": "This document is not available in your queue.",
             },
         )
 

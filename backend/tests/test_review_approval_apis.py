@@ -210,12 +210,11 @@ class TestPermittedQueues:
         assert client.get("/api/documents/workflow/review-queue", headers=sub_hdr).status_code == 403
         assert client.get("/api/documents/workflow/approval-queue", headers=sub_hdr).status_code == 403
 
-        # Reviewer 1 sees own assigned + unassigned submitted in Org A only
+        # Reviewers share active review-queue visibility within their organization.
         res = client.get("/api/documents/workflow/review-queue", headers=rev1_hdr)
         assert res.status_code == 200
         ids = {item["document_id"] for item in res.json()["items"]}
-        assert ids == {assigned_to_rev1.id, unassigned_submitted.id}
-        assert assigned_to_rev2.id not in ids
+        assert ids == {assigned_to_rev1.id, assigned_to_rev2.id, unassigned_submitted.id}
         assert already_approved.id not in ids
         assert other_org_doc.id not in ids
 
@@ -332,8 +331,9 @@ class TestReviewEvidenceAndComments:
         rev2_hdr = _auth_header(actors["rev_2"], actors["org_a"], "REVIEWER")
         other_org_hdr = _auth_header(actors["org_b_rev"], actors["org_b"], "REVIEWER")
 
-        # Another assigned-blocked reviewer and cross-org user are rejected
-        assert client.get(f"/api/documents/{doc.id}/review", headers=rev2_hdr).status_code == 403
+        # A reviewer added after assignment can still inspect the shared review queue;
+        # cross-organization access remains denied.
+        assert client.get(f"/api/documents/{doc.id}/review", headers=rev2_hdr).status_code == 200
         assert client.get(f"/api/documents/{doc.id}/review", headers=other_org_hdr).status_code == 404
 
         res = client.get(f"/api/documents/{doc.id}/review", headers=rev1_hdr)

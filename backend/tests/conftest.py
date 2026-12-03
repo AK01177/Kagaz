@@ -7,6 +7,7 @@ from fastapi import Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
 
 from api.auth import bearer, get_current_user
+from app.db.session import get_db
 from main import app
 
 
@@ -18,7 +19,6 @@ def authorize_test_document():
     from sqlalchemy.orm import sessionmaker
     from sqlalchemy.pool import StaticPool
     from app.db.base import Base
-    from app.db.session import get_db
     from app.models.document import Document, DocumentStatus
 
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
