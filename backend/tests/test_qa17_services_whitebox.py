@@ -616,3 +616,475 @@ class TestPipelineServicesWhiteBox:
             monkeypatch.delenv("ENVIRONMENT", raising=False)
             monkeypatch.delenv("ENABLE_API_DOCS", raising=False)
             importlib.reload(main_module)
+
+
+# ---------------------------------------------------------------------------
+# 6. Seeds, Scripts, Models __repr__, OCR Threads & Embeddings/HTTP (QA-17)
+# ---------------------------------------------------------------------------
+
+class TestSeedsScriptsModelsAndInfraWhiteBox:
+    def test_seed_two_organizations_is_idempotent(self, sqlite_db):
+        from app.db.seed import seed_two_organizations
+
+        first = seed_two_organizations(sqlite_db)
+        second = seed_two_organizations(sqlite_db)
+        assert first["org_a"].id == second["org_a"].id
+        assert first["org_b"].id == second["org_b"].id
+        assert len(second["users_a"]) == 3
+        assert len(second["memberships_b"]) == 3
+
+    def test_seed_demo_logins_and_database_idempotency(self, sqlite_db, monkeypatch):
+        from app.db import seed_demo
+
+        monkeypatch.setenv("SUPABASE_URL", "https://demo.supabase.co")
+        monkeypatch.setenv("SUPABASE_ANON_KEY", "anon-key")
+        monkeypatch.setattr(seed_demo.httpx, "post", lambda *a, **kw: SimpleNamespace(status_code=200))
+        seed_demo.create_supabase_logins()
+
+        # Patch SessionLocal so seed_database uses sqlite_db without closing the outer fixture prematurely
+        session_wrapper = MagicMock()
+        session_wrapper.query = sqlite_db.query
+        session_wrapper.add = sqlite_db.add
+        session_wrapper.flush = sqlite_db.flush
+        session_wrapper.commit = sqlite_db.commit
+        monkeypatch.setattr(db_session_module, "SessionLocal", lambda: session_wrapper)
+
+        seed_demo.seed_database()
+        seed_demo.seed_database()  # Second run hits all existing-record branches
+        assert sqlite_db.query(Organization).filter(Organization.slug == "kagaz-demo").count() == 1
+        assert sqlite_db.query(User).count() >= 8
+
+    def test_reindex_policies_script_all_branches(self, monkeypatch, tmp_path):
+        from scripts import reindex_policies
+
+        monkeypatch.setattr(reindex_policies, "SessionLocal", None)
+        with pytest.raises(SystemExit):
+            reindex_policies.main()
+
+        fake_ctx = MagicMock()
+        fake_ctx.__enter__.return_value = MagicMock()
+        fake_ctx.__exit__.return_value = False
+        monkeypatch.setattr(reindex_policies, "SessionLocal", lambda: fake_ctx)
+        monkeypatch.setattr(reindex_policies, "get_policy_storage", lambda: DocumentStorage(tmp_path))
+
+        monkeypatch.setattr(reindex_policies, "reindex_stale_versions", lambda db, st: {})
+        reindex_policies.main()
+
+        monkeypatch.setattr(reindex_policies, "reindex_stale_versions", lambda db, st: {"ver-1": 4, "ver-2": 0})
+        reindex_policies.main()
+
+    def test_orm_model_reprs_and_session_close_errors(self, monkeypatch):
+        from app.models.membership import Membership
+        from app.models.notification import Notification
+        from app.models.validation import ValidationResult
+        from app.models.workflow import AuditEvent, DocumentTransition, ReviewComment
+
+        assert "Organization" in repr(Organization(id="o1", name="Org", slug="org"))
+        assert "User" in repr(User(id="u1", email="u@x.com"))
+        assert "Membership" in repr(Membership(user_id="u1", organization_id="o1", role=MembershipRole.SUBMITTER))
+        assert "Document" in repr(Document(id="d1", filename="f.pdf", status=DocumentStatus.UPLOADED))
+        assert "ValidationResult" in repr(ValidationResult(document_id="d1", status="PASS"))
+        assert "DocumentTransition" in repr(DocumentTransition(document_id="d1", action="SUBMIT", from_status="UPLOADED", to_status="SUBMITTED"))
+        assert "ReviewComment" in repr(ReviewComment(document_id="d1", author_id="u1"))
+        assert "AuditEvent" in repr(AuditEvent(document_id="d1", event_type="X", actor_id="u1"))
+        assert "Notification" in repr(Notification(recipient_user_id="u1", notification_type="T", is_read=False))
+
+        # Session close() raising during SELECT 1 fallback and finally block
+        broken_close_session = MagicMock()
+        broken_close_session.execute.side_effect = RuntimeError("ping fail")
+        broken_close_session.close.side_effect = RuntimeError("close fail")
+        monkeypatch.setattr(db_session_module, "SessionLocal", lambda: broken_close_session)
+        assert next(db_session_module.get_db()) is None
+
+        ok_close_fail = MagicMock()
+        ok_close_fail.close.side_effect = RuntimeError("close fail")
+        monkeypatch.setattr(db_session_module, "SessionLocal", lambda: ok_close_fail)
+        gen = db_session_module.get_db()
+        assert next(gen) is ok_close_fail
+        with pytest.raises(StopIteration):
+            next(gen)
+
+        # Session module reload with SQLite URL covers create_engine success path
+        monkeypatch.setenv("DATABASE_URL", "sqlite:///:memory:")
+        reloaded = importlib.reload(db_session_module)
+        assert reloaded.engine is not None
+        monkeypatch.delenv("DATABASE_URL", raising=False)
+        importlib.reload(db_session_module)
+
+    def test_ocr_thread_count_and_blank_items(self, monkeypatch):
+        monkeypatch.setenv("OCR_THREADS", "3")
+        assert ocr._onnx_thread_count() == 3
+
+        monkeypatch.setenv("OCR_THREADS", "invalid")
+        monkeypatch.setattr(ocr.os, "sched_getaffinity", lambda _pid: {0, 1, 2, 3, 4, 5}, raising=False)
+        monkeypatch.setattr(Path, "read_text", lambda self: "50000 100000")
+        assert ocr._onnx_thread_count() == 1
+
+        monkeypatch.setattr(Path, "read_text", lambda self: "max 100000")
+        assert ocr._onnx_thread_count() == 4
+
+        monkeypatch.delattr(ocr.os, "sched_getaffinity", raising=False)
+        monkeypatch.setattr(ocr.os, "cpu_count", lambda: 2)
+        monkeypatch.setattr(Path, "read_text", MagicMock(side_effect=OSError("no cgroup")))
+        assert ocr._onnx_thread_count() == 2
+
+        assert ocr._flatten_paddle_result([[[[[0, 0]], ("   ", 0.9)], [[[0, 0]], ("Keep", 0.9)]]]) == ["Keep"]
+
+    def test_gemini_http_embeddings_and_identity_cache_edges(self, monkeypatch):
+        import httpx
+        from services import embeddings, gemini_http, identity_cache
+
+        class CustomErr(RuntimeError):
+            pass
+
+        monkeypatch.setattr(gemini_http, "_sleep", lambda _s: None)
+        assert gemini_http.backoff_seconds(1, "invalid-float") == 2.0
+        assert gemini_http.backoff_seconds(2, "5.0") == 5.0
+
+        monkeypatch.setattr(gemini_http.httpx, "post", MagicMock(side_effect=httpx.ConnectError("down")))
+        with pytest.raises(CustomErr, match="The request failed"):
+            gemini_http.post_json("https://example.com", {}, {}, attempts=2, error_cls=CustomErr)
+
+        monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+        monkeypatch.setattr(embeddings, "_embed", lambda texts, task_type, attempts: [[0.1, 0.2] for _ in texts])
+        assert embeddings.create_query_embeddings(["a", "b"]) == [[0.1, 0.2], [0.1, 0.2]]
+
+        broken = MagicMock()
+        broken.get.side_effect = RuntimeError("redis err")
+        broken.setex.side_effect = RuntimeError("redis err")
+        monkeypatch.setattr(identity_cache, "get_redis", lambda: broken)
+        assert identity_cache.get_cached_identity("k") is None
+        identity_cache.cache_identity("k", {"sub": "u1"})  # must swallow exception
+
+
+# ---------------------------------------------------------------------------
+# 7. Assistant, Policy Retrieval, Policy Ingestion/Text, Workflow & Extraction Persistence
+# ---------------------------------------------------------------------------
+
+class TestAssistantRetrievalAndWorkflowWhiteBox:
+    def test_policy_text_chunking_ingestion_and_validation_edges(self, sqlite_db, monkeypatch, tmp_path):
+        from services import policy_chunking, policy_ingestion, policy_text, policy_validation
+
+        # policy_text edge branches
+        assert policy_text._heading_level("Title") == 1
+        bad_txt = tmp_path / "bad.txt"
+        bad_txt.write_bytes(b"\x81\x8d\x8f")  # invalid utf-8 & cp1252 undefined bytes -> unsupported encoding
+        with pytest.raises(policy_text.PolicyFileError, match="unsupported encoding"):
+            policy_text.validate_policy_file(bad_txt, ".txt")
+
+        with pytest.raises(policy_text.PolicyTextError, match="Unsupported policy format"):
+            policy_text.extract_policy_pages(tmp_path / "file.xyz")
+
+        # Unexpected exception inside validate_policy_file & extract_policy_pages
+        monkeypatch.setattr(policy_text, "_validate_pdf", MagicMock(side_effect=RuntimeError("boom")))
+        pdf_p = tmp_path / "p.pdf"
+        pdf_p.write_bytes(b"%PDF-1.4")
+        with pytest.raises(policy_text.PolicyFileError, match="unreadable or corrupt"):
+            policy_text.validate_policy_file(pdf_p, ".pdf")
+
+        monkeypatch.setattr(policy_text, "_read_pdf", MagicMock(side_effect=RuntimeError("boom")))
+        with pytest.raises(policy_text.PolicyTextError, match="Policy text extraction failed"):
+            policy_text.extract_policy_pages(pdf_p)
+
+        # _read_docx with blank paragraph and table
+        import docx
+        docx_path = tmp_path / "sample.docx"
+        d = docx.Document()
+        d.add_paragraph("Title Heading", style="Title")
+        d.add_paragraph("   ")  # empty paragraph -> line 134-135
+        tbl = d.add_table(rows=1, cols=2)
+        tbl.cell(0, 0).text = "Rule"
+        tbl.cell(0, 1).text = "$500"
+        d.save(str(docx_path))
+        docx_pages = policy_text.extract_policy_pages(docx_path)
+        assert "# Title Heading" in docx_pages[0].text and "Rule | $500" in docx_pages[0].text
+
+        # policy_chunking: empty line _is_furniture and ALL CAPS inferred heading
+        assert policy_chunking._is_furniture("", policy_chunking.SourcePage(1, ""), set()) is False
+        heading_res = policy_chunking._heading("EXPENSE LIMITS")
+        assert heading_res == ("EXPENSE LIMITS", False)
+
+        # policy_validation invalid env threshold fallback
+        monkeypatch.setenv("POLICY_VALIDATION_CONFIDENCE_THRESHOLD", "not-a-float")
+        assert policy_validation.confidence_threshold() == policy_validation.DEFAULT_CONFIDENCE_THRESHOLD
+
+        # policy_ingestion guards & _guarded rollback/error propagation
+        pol = Policy(id="pol-i", organization_id="  ", name="NoOrg", domain="financial", current_version="v1")
+        pol2 = Policy(id="pol-j", organization_id="org-j", name="RealOrg", domain="financial", current_version="v1")
+        ver = PolicyVersion(id="ver-j", policy_id="pol-j", version="v1", status=PolicyVersionStatus.PROCESSING, content="Text")
+        sqlite_db.add_all([pol, pol2, ver])
+        sqlite_db.commit()
+
+        assert policy_ingestion._index_text(sqlite_db, pol, ver) == 0
+        ver_other = PolicyVersion(id="ver-k", policy_id="pol-i", version="v1", status=PolicyVersionStatus.PROCESSING)
+        sqlite_db.add(ver_other)
+        sqlite_db.commit()
+        assert policy_ingestion._index_text(sqlite_db, pol2, ver_other) == 0
+
+        # _ingest_uploaded_file guards: missing org, org mismatch, version mismatch, extract crash, empty pages
+        assert policy_ingestion._ingest_uploaded_file(sqlite_db, pol, ver, "a.pdf", DocumentStorage(tmp_path), "org-j") == 0
+        assert policy_ingestion._ingest_uploaded_file(sqlite_db, pol2, ver, "a.pdf", DocumentStorage(tmp_path), "wrong-org") == 0
+        assert policy_ingestion._ingest_uploaded_file(sqlite_db, pol2, ver_other, "a.pdf", DocumentStorage(tmp_path), "org-j") == 0
+
+        doc = Document(
+            id="doc-src",
+            organization_id="org-j",
+            uploaded_by="u1",
+            filename="src.pdf",
+            file_type="application/pdf",
+            file_size=10,
+            storage_path=str(tmp_path / "doc-src.pdf"),
+            status=DocumentStatus.UPLOADED,
+        )
+        ver_doc = PolicyVersion(
+            id="ver-doc",
+            policy_id="pol-j",
+            source_document_id="doc-src",
+            version="v2",
+            status=PolicyVersionStatus.PROCESSING,
+        )
+        sqlite_db.add_all([doc, ver_doc])
+        sqlite_db.commit()
+
+        monkeypatch.setattr(policy_ingestion, "extract_policy_pages", MagicMock(side_effect=policy_text.PolicyTextError("bad")))
+        assert policy_ingestion._ingest_uploaded_file(sqlite_db, pol2, ver_doc, "src.pdf", DocumentStorage(tmp_path), "org-j") == 0
+
+        # _guarded double failure raises original/inner DB failure
+        broken_db = MagicMock()
+        broken_db.query.side_effect = RuntimeError("db lost")
+        with pytest.raises(RuntimeError):
+            policy_ingestion._guarded(broken_db, ver, lambda: (_ for _ in ()).throw(ValueError("boom")))
+
+        # reindex_stale_versions with source_document_id
+        ver_active_doc = PolicyVersion(
+            id="ver-stale-doc",
+            policy_id="pol-j",
+            source_document_id="doc-src",
+            version="v3",
+            status=PolicyVersionStatus.ACTIVE,
+            embedding_model="old-model",
+        )
+        sqlite_db.add(ver_active_doc)
+        sqlite_db.commit()
+        monkeypatch.setattr(policy_ingestion, "ingest_policy_version", lambda *a, **kw: 2)
+        res = policy_ingestion.reindex_stale_versions(sqlite_db, DocumentStorage(tmp_path))
+        assert res["ver-stale-doc"] == 2
+
+    def test_assistant_insights_and_policy_retrieval_branches(self, sqlite_db, monkeypatch):
+        from app.models.policy_validation import PolicyValidationFinding, PolicyValidationRun
+        from services import assistant
+
+        # Rate limiter expired timestamp eviction
+        assistant._REQUEST_HISTORY.clear()
+        assistant._REQUEST_HISTORY["o:u"] = assistant.deque([0.0, 1.0])
+        assistant._check_rate_limit("o", "u")
+        assert len(assistant._REQUEST_HISTORY["o:u"]) == 1
+
+        # Cross-org & inactive actor in check_document_access
+        doc_org2 = Document(
+            id="doc-x", organization_id="org-2", uploaded_by="u2", filename="f.pdf",
+            file_type="application/pdf", file_size=5, storage_path="/f", status=DocumentStatus.UPLOADED,
+        )
+        with pytest.raises(Exception) as exc1:
+            assistant.check_document_access(doc_org2, {"organization_id": "org-1", "active": True, "sub": "u1", "role": "SUBMITTER"})
+        assert exc1.value.status_code == 404
+
+        doc_org1 = Document(
+            id="doc-a1", organization_id="org-1", uploaded_by="u1", filename="f.pdf",
+            file_type="application/pdf", file_size=5, storage_path="/f", status=DocumentStatus.EXTRACTED,
+            classification="financial", metadata_json={"ocr_text": "Invoice for Acme " + ("X" * 240)},
+        )
+        with pytest.raises(Exception) as exc2:
+            assistant.check_document_access(doc_org1, {"organization_id": "org-1", "active": False, "sub": "u1", "role": "SUBMITTER"})
+        assert exc2.value.status_code == 403
+
+        # Seed org, doc, policy, validation run with flagged finding for insights branches
+        sqlite_db.add_all([Organization(id="org-1", name="O1", slug="o1"), doc_org1])
+        pol = Policy(id="p-a1", organization_id="org-1", name="Fin Policy", domain="financial", current_version="v1", is_active=True)
+        ver = PolicyVersion(id="pv-a1", policy_id="p-a1", version="v1", status=PolicyVersionStatus.ACTIVE)
+        val_run = PolicyValidationRun(
+            id="vr-1", document_id="doc-a1", organization_id="org-1", requested_by="u1",
+            status="NEEDS_HUMAN_REVIEW", summary="Needs check", retrieval_outcome="full_scope", policy_versions=[],
+        )
+        val_find = PolicyValidationFinding(
+            run_id="vr-1", status="FAIL", requirement="Max $500", explanation="Over",
+        )
+        sqlite_db.add_all([pol, ver, val_run, val_find])
+        sqlite_db.commit()
+
+        actor = {"organization_id": "org-1", "sub": "u1", "role": "SUBMITTER", "active": True}
+
+        # Invalid AI overview falls back to deterministic OCR preview insights
+        monkeypatch.setattr(assistant, "chat_json", lambda *_a: {"overview": "   "})
+        insights_fallback = assistant.get_document_insights(sqlite_db, "doc-a1", actor)
+        assert insights_fallback.generated_by == "structured_fallback"
+        assert "Extracted text begins with" in insights_fallback.overview
+
+        # Valid AI response populates AI insights
+        monkeypatch.setattr(
+            assistant,
+            "chat_json",
+            lambda *_a: {
+                "overview": "Invoice summary.",
+                "key_points": ["Total $500"],
+                "policy_status_note": "Check limit",
+                "suggested_questions": ["Is PO attached?"],
+            },
+        )
+        insights_ai = assistant.get_document_insights(sqlite_db, "doc-a1", actor)
+        assert insights_ai.generated_by == "ai"
+        assert insights_ai.overview == "Invoice summary."
+
+        # Document with no OCR & no extractions returns fallback immediately without LLM
+        doc_empty = Document(
+            id="doc-empty", organization_id="org-1", uploaded_by="u1", filename="empty.pdf",
+            file_type="application/pdf", file_size=5, storage_path="/e", status=DocumentStatus.UPLOADED,
+        )
+        sqlite_db.add(doc_empty)
+        sqlite_db.commit()
+        assert assistant.get_document_insights(sqlite_db, "doc-empty", actor).generated_by == "structured_fallback"
+
+        # _find_policy_rows vector path
+        monkeypatch.setattr(assistant, "create_query_embedding", lambda _q: [0.1, 0.2])
+        monkeypatch.setattr(assistant, "retrieve_policy_evidence", lambda *_a, **_kw: SimpleNamespace(rows=["hit"]))
+        assert assistant._find_policy_rows(sqlite_db, "question", "org-1", "SUBMITTER", "financial") == ["hit"]
+
+        # policy_retrieval vector query & subset branches using mocked distance/query
+        class FakeCol:
+            def cosine_distance(self, _emb):
+                class Expr:
+                    def label(self, _n):
+                        return self
+                    def __le__(self, _other):
+                        return True
+                    def __rsub__(self, _other):
+                        return self
+                return Expr()
+
+        real_pc = policy_retrieval.PolicyChunk
+        monkeypatch.setattr(policy_retrieval, "PolicyChunk", SimpleNamespace(id=real_pc.id, content=real_pc.content, embedding=FakeCol()))
+        fake_row = (pol, ver, SimpleNamespace(id="ck-1", content="Limit is $500"), 0.9, None)
+        fake_query = MagicMock()
+        fake_query.filter.return_value = fake_query
+        fake_query.order_by.return_value = fake_query
+        fake_query.limit.return_value = fake_query
+        fake_query.all.return_value = [fake_row]
+        fake_query.first.return_value = None
+        monkeypatch.setattr(policy_retrieval, "_chunk_query", lambda *_a, **_kw: fake_query)
+
+        assert policy_retrieval._closest_chunks(sqlite_db, policy_retrieval.PolicyScope("org-1", "SUBMITTER"), [0.1], 5) == [fake_row]
+
+        res_vec = policy_retrieval.retrieve_policy_evidence(sqlite_db, "org-1", "SUBMITTER", [0.1], None, None, None, 5, query_text="Limit $500")
+        assert res_vec.outcome == "results" and len(res_vec.rows) == 1
+
+        fake_query.all.return_value = []
+        fake_query.first.return_value = ("ck-1",)
+        assert policy_retrieval.retrieve_policy_evidence(sqlite_db, "org-1", "SUBMITTER", [0.1], None, None, None, 5).outcome == "low_relevance"
+        fake_query.first.return_value = None
+        assert policy_retrieval.retrieve_policy_evidence(sqlite_db, "org-1", "SUBMITTER", [0.1], None, None, None, 5).outcome == "no_results"
+
+        # retrieve_policy_validation_evidence relevant_subset branch (> FULL_SCOPE_MAX_CHUNKS)
+        count_query = MagicMock()
+        count_query.distinct.return_value.all.return_value = [(pol.id,)]
+        count_query.scalar.return_value = policy_retrieval.FULL_SCOPE_MAX_CHUNKS + 5
+        monkeypatch.setattr(policy_retrieval, "_chunk_query", lambda *_a, **_kw: count_query)
+        monkeypatch.setattr(policy_retrieval, "_closest_chunks", lambda *_a, **_kw: [fake_row])
+        val_sub = policy_retrieval.retrieve_policy_validation_evidence(sqlite_db, "org-1", "SUBMITTER", None, [[0.1], [0.2]])
+        assert val_sub.outcome == "relevant_subset"
+
+    def test_workflow_upload_extraction_persistence_and_classification_edges(self, sqlite_db, monkeypatch, tmp_path):
+        from app.models.membership import Membership
+        from app.schemas.extraction import InvoiceExtraction
+        from services import classification, extraction_persistence, workflow
+        from services.classification import ClassificationResult, DocumentCategory
+
+        # workflow _require_role role rejection, _resolve_eligible_member auto-route fallback, queue admin filters, _load_ocr_text
+        with pytest.raises(workflow.WorkflowError) as wf_err:
+            workflow._require_role({"sub": "u1", "role": "AUDITOR", "active": True}, {"REVIEWER"}, "approve")
+        assert wf_err.value.status_code == 403
+
+        org = Organization(id="org-w", name="WF Org", slug="wf-org")
+        u_rev = User(id="rev-w", email="revw@x.com", is_active=True)
+        u_sub = User(id="sub-w", email="subw@x.com", is_active=True)
+        sqlite_db.add_all([org, u_rev, u_sub])
+        sqlite_db.flush()
+        sqlite_db.add(Membership(organization_id="org-w", user_id="rev-w", role=MembershipRole.REVIEWER, is_active=True))
+        doc_w = Document(
+            id="doc-w", organization_id="org-w", uploaded_by="sub-w", assigned_reviewer_id="rev-w",
+            filename="w.pdf", file_type="application/pdf", file_size=10, storage_path="/w",
+            status=DocumentStatus.IN_REVIEW, classification="financial",
+        )
+        sqlite_db.add(doc_w)
+        sqlite_db.commit()
+
+        # primary_role doesn't match allowed role -> returns candidates[0][1].id fallback (line 280)
+        picked = workflow._resolve_eligible_member(
+            sqlite_db, "org-w", None, {MembershipRole.REVIEWER}, MembershipRole.APPROVER, auto_route=True
+        )
+        assert picked == "rev-w"
+
+        # Admin queue with assigned_to_me, status_filter, and classification filter
+        admin_actor = {"sub": "rev-w", "organization_id": "org-w", "role": "ORG_ADMIN", "active": True}
+        q_res = workflow.get_review_queue(sqlite_db, admin_actor, status_filter="IN_REVIEW", assigned_to_me=True, classification="financial")
+        assert q_res.total == 1
+
+        with pytest.raises(workflow.WorkflowError) as bad_q:
+            workflow.get_review_queue(sqlite_db, admin_actor, status_filter="INVALID_STATUS")
+        assert bad_q.value.status_code == 422
+
+        app_q = workflow.get_approval_queue(sqlite_db, admin_actor, assigned_to_me=True)
+        assert app_q.total == 0
+
+        # _load_ocr_text reads ocr_text cleanly
+        meta_dir = tmp_path / "metadata"
+        meta_dir.mkdir(exist_ok=True)
+        (meta_dir / "doc-w.json").write_text(json.dumps({"ocr_text": "OCR content here"}), encoding="utf-8")
+        assert workflow._load_ocr_text("doc-w", DocumentStorage(tmp_path), sqlite_db) == "OCR content here"
+
+        # extraction_persistence: error wrapping & get_extraction_response wrapper
+        bad_db = MagicMock()
+        bad_db.query.side_effect = RuntimeError("db fail")
+        with pytest.raises(extraction_persistence.ExtractionPersistenceError):
+            extraction_persistence.persist_extraction_result(bad_db, "doc-w", InvoiceExtraction())
+        assert extraction_persistence.get_extraction_response(sqlite_db, "doc-w", organization_id="org-w") is not None
+
+        # classification edge fallback when valid category not in CATEGORY_ALIASES & probabilities miss
+        monkeypatch.setattr(classification, "CATEGORY_ALIASES", {})
+        monkeypatch.setenv("OPENROUTER_API_KEY", "k")
+        monkeypatch.setattr(
+            classification.httpx,
+            "post",
+            lambda *a, **kw: SimpleNamespace(
+                raise_for_status=lambda: None,
+                json=lambda: {"decision": "financial", "confidence": 0.77, "probabilities": {"other": 0.2}},
+            ),
+        )
+        c_res = classification.classify_document("text")
+        assert c_res.category == DocumentCategory.FINANCIAL and c_res.confidence == 0.77
+
+        # upload edge paths: all-None extraction fields & generic extraction exception & UploadError delete failure
+        from reportlab.pdfgen import canvas
+        buf = io.BytesIO()
+        cv = canvas.Canvas(buf)
+        cv.drawString(72, 750, "Invoice")
+        cv.save()
+        pdf_bytes = buf.getvalue()
+
+        monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+        monkeypatch.setattr(upload, "extract_text", lambda *a: "Invoice")
+        monkeypatch.setattr(upload, "classify_document", lambda *a: ClassificationResult(category=DocumentCategory.FINANCIAL, confidence=0.9))
+        monkeypatch.setattr(upload, "extract_structured_fields", lambda *a: InvoiceExtraction())  # all None
+        res_none = upload.save_upload(
+            UploadFile(file=io.BytesIO(pdf_bytes), filename="n.pdf", headers=Headers({"content-type": "application/pdf"})),
+            DocumentStorage(tmp_path),
+            {"sub": "u1", "organization_id": "o1"},
+        )
+        assert res_none["status"] == "CLASSIFIED"
+
+        monkeypatch.setattr(upload, "extract_structured_fields", MagicMock(side_effect=RuntimeError("unexpected ext err")))
+        res_err = upload.save_upload(
+            UploadFile(file=io.BytesIO(pdf_bytes), filename="e.pdf", headers=Headers({"content-type": "application/pdf"})),
+            DocumentStorage(tmp_path),
+            {"sub": "u1", "organization_id": "o1"},
+        )
+        assert res_err["status"] == "CLASSIFIED"
