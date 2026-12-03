@@ -368,7 +368,7 @@ def test_orphaned_document_without_organization_fails_closed(
     )
 
     headers = security_world.headers_for(security_world.reviewer_a)
-    assert client.get(f"/api/documents/{orphan_id}", headers=headers).status_code == 403
-    assert client.get(f"/api/documents/{orphan_id}/file", headers=headers).status_code == 403
-    assert client.get(f"/api/documents/{orphan_id}/extract", headers=headers).status_code == 403
-    assert client.post(f"/api/documents/{orphan_id}/classify", headers=headers).status_code == 403
+    assert client.get(f"/api/documents/{orphan_id}", headers=headers).status_code == 404
+    assert client.get(f"/api/documents/{orphan_id}/file", headers=headers).status_code == 404
+    assert client.get(f"/api/documents/{orphan_id}/extract", headers=headers).status_code == 404
+    assert client.post(f"/api/documents/{orphan_id}/classify", headers=headers).status_code == 404

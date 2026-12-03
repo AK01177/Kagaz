@@ -1,6 +1,8 @@
 import fakeredis
 import httpx
 import pytest
+import jwt
+import time
 from fastapi.testclient import TestClient
 
 from api import auth, health
@@ -16,10 +18,11 @@ def redis_client(monkeypatch):
 
 
 def test_cache_roundtrip_stores_hash_not_token(redis_client):
-    token_cache.cache_user("secret-token", {"id": "u1"})
-    assert token_cache.get_cached_user("secret-token") == {"id": "u1"}
+    token = jwt.encode({"exp": int(time.time()) + 120}, "x" * 32, algorithm="HS256")
+    token_cache.cache_user(token, {"id": "u1"})
+    assert token_cache.get_cached_user(token) == {"id": "u1"}
     assert token_cache.get_cached_user("other-token") is None
-    assert all(b"secret-token" not in key for key in redis_client.keys("*"))
+    assert all(token.encode() not in key for key in redis_client.keys("*"))
     assert 0 < redis_client.ttl(next(iter(redis_client.keys("*")))) <= token_cache.TOKEN_TTL_SECONDS
 
 
@@ -33,8 +36,9 @@ def test_supabase_called_once_for_repeated_token(redis_client, monkeypatch):
         return httpx.Response(200, json={"id": "u1", "email": "a@b.c"})
 
     monkeypatch.setattr(auth.httpx, "get", fake_get)
-    assert auth._supabase_user_from_token("tok")["id"] == "u1"
-    assert auth._supabase_user_from_token("tok")["id"] == "u1"
+    token = jwt.encode({"exp": int(time.time()) + 120}, "x" * 32, algorithm="HS256")
+    assert auth._supabase_user_from_token(token)["id"] == "u1"
+    assert auth._supabase_user_from_token(token)["id"] == "u1"
     assert len(calls) == 1
 
 

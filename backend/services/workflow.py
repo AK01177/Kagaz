@@ -23,6 +23,7 @@ from app.models.user import User
 from app.models.validation import ValidationResult
 from app.models.workflow import AuditEvent, DocumentTransition, ReviewComment, WorkflowAction
 from services.document_access import can_view_document
+from services.policy_visibility import can_read_legacy_validation
 from services.policy_visibility import visible_policy_run
 from services.audit import build_audit_event, sanitize_audit_text
 from app.schemas.workflow import (
@@ -337,7 +338,7 @@ def _sync_sidecar_metadata(document: Document, storage: Optional[DocumentStorage
         logger.debug("Non-fatal sidecar workflow sync failure for %s: %s", document.id, exc)
 
 
-def _get_validation_summary(db: Session, document: Document) -> Optional[ValidationSummaryResponse]:
+def _get_validation_summary(db: Session, document: Document, role: str) -> Optional[ValidationSummaryResponse]:
     """Read AI/policy validation findings strictly as separate advisory evidence."""
     val_record = (
         db.query(ValidationResult)
@@ -356,6 +357,8 @@ def _get_validation_summary(db: Session, document: Document) -> Optional[Validat
         .order_by(PolicyValidationRun.created_at.desc())
         .first()
     )
+    if val_record is not None and not can_read_legacy_validation(db, val_record, document.organization_id, role):
+        val_record = None
     if val_record is None and latest_run is None:
         return None
     return ValidationSummaryResponse(
@@ -366,7 +369,7 @@ def _get_validation_summary(db: Session, document: Document) -> Optional[Validat
     )
 
 
-def _build_workflow_response(db: Session, document: Document) -> DocumentWorkflowResponse:
+def _build_workflow_response(db: Session, document: Document, role: str) -> DocumentWorkflowResponse:
     history_rows = (
         db.query(DocumentTransition)
         .filter(
@@ -407,7 +410,7 @@ def _build_workflow_response(db: Session, document: Document) -> DocumentWorkflo
         last_transition=history[-1] if history else None,
         audit_event=AuditEventResponse.model_validate(latest_audit_row) if latest_audit_row else None,
         history=history,
-        validation_summary=_get_validation_summary(db, document),
+        validation_summary=_get_validation_summary(db, document, role),
     )
 
 
@@ -501,7 +504,7 @@ def _commit_transition(
             exc,
         )
 
-    return _build_workflow_response(db, document)
+    return _build_workflow_response(db, document, actor_role)
 
 
 def get_document_workflow(
@@ -517,7 +520,7 @@ def get_document_workflow(
     _enforce_document_read_permission(
         document, str(actor.get("sub") or "").strip(), str(actor.get("role") or "").strip().upper()
     )
-    return _build_workflow_response(db, document)
+    return _build_workflow_response(db, document, str(actor.get("role") or ""))
 
 
 def list_eligible_reviewers(
@@ -934,8 +937,6 @@ def _enforce_document_read_permission(
     actor_id: str,
     actor_role: str,
 ) -> None:
-    if actor_role in {"AUDITOR", "COMPLIANCE"}:
-        return
     if not can_view_document(document, actor_id, actor_role):
         raise WorkflowError(403, "WORKFLOW_FORBIDDEN", "You do not have access to this document.")
 
@@ -1171,7 +1172,9 @@ def get_document_review_detail(
         document=_to_queue_item(document),
         extractions=[ReviewExtractionItemResponse.model_validate(row) for row in extraction_rows],
         ocr_text=_load_ocr_text(document.id, storage, object_session(document)),
-        validation=ReviewValidationEvidenceResponse.model_validate(validation_row) if validation_row else None,
+        validation=(ReviewValidationEvidenceResponse.model_validate(validation_row)
+                    if validation_row and can_read_legacy_validation(db, validation_row, document.organization_id, actor_role)
+                    else None),
         policy_validation_runs=[_review_policy_run(db, run, actor_role) for run in policy_runs],
         comments=[ReviewCommentResponse.model_validate(row) for row in comment_rows],
         history=[DocumentTransitionResponse.model_validate(row) for row in transition_rows],

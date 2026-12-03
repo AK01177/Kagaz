@@ -292,6 +292,7 @@ class TestReviewEvidenceAndComments:
                 document_id=doc.id,
                 organization_id=actors["org_a"],
                 status="REVIEW_REQUIRED",
+                policy_id="pol_1",
                 policy_version="v2",
                 issues=[{"rule": "LIMIT", "severity": "WARNING", "message": "Over threshold"}],
                 evidence=[{"source": "expense-policy.pdf", "reference": "Section 4"}],

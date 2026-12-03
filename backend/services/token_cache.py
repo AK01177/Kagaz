@@ -10,7 +10,10 @@ import hashlib
 import json
 import logging
 import os
+import time
 from typing import Optional
+
+import jwt
 
 logger = logging.getLogger(__name__)
 
@@ -35,7 +38,21 @@ def _key(token: str) -> str:
     return "kagaz:token:" + hashlib.sha256(token.encode()).hexdigest()
 
 
+def _remaining_lifetime(token: str) -> int:
+    """Read expiry only to shorten a cache entry, never to authenticate a token."""
+    try:
+        claims = jwt.decode(token, options={"verify_signature": False, "verify_exp": False})
+        exp = claims.get("exp")
+        if isinstance(exp, bool) or not isinstance(exp, (int, float)):
+            return 0
+        return max(0, int(exp - time.time()))
+    except (jwt.PyJWTError, ValueError, TypeError, OverflowError):
+        return 0
+
+
 def get_cached_user(token: str) -> Optional[dict]:
+    if _remaining_lifetime(token) <= 0:
+        return None
     try:
         client = get_redis()
         raw = client.get(_key(token)) if client else None
@@ -46,9 +63,12 @@ def get_cached_user(token: str) -> Optional[dict]:
 
 
 def cache_user(token: str, user: dict) -> None:
+    ttl = min(TOKEN_TTL_SECONDS, _remaining_lifetime(token))
+    if ttl <= 0:
+        return
     try:
         client = get_redis()
         if client:
-            client.setex(_key(token), TOKEN_TTL_SECONDS, json.dumps(user))
+            client.setex(_key(token), ttl, json.dumps(user))
     except Exception:
         logger.warning("Token cache write failed", exc_info=True)

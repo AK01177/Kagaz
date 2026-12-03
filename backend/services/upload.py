@@ -1,5 +1,4 @@
 import logging
-import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -57,12 +56,6 @@ def _persist_to_db(db, document_id: str, filename: str, mime: str, size: int, st
         from app.models.extraction import Extraction
         from services.audit import build_audit_event, record_extraction_audit
 
-        def _to_uuid(v):
-            try:
-                return str(uuid.UUID(str(v)))
-            except Exception:
-                return str(uuid.uuid5(uuid.NAMESPACE_DNS, str(v)))
-
         status_map = {
             "EXTRACTED": DocumentStatus.EXTRACTED,
             "CLASSIFIED": DocumentStatus.CLASSIFIED,
@@ -71,8 +64,8 @@ def _persist_to_db(db, document_id: str, filename: str, mime: str, size: int, st
         doc_status = status_map.get(response.get("status"), DocumentStatus.UPLOADED)
         persisted_doc = Document(
             id=document_id,
-            organization_id=_to_uuid(user["organization_id"]),
-            uploaded_by=_to_uuid(user["sub"]),
+            organization_id=str(user["organization_id"]),
+            uploaded_by=str(user["sub"]),
             filename=filename,
             file_type=mime,
             file_size=size,

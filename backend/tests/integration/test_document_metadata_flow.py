@@ -18,7 +18,7 @@ import json
 
 import pytest
 
-from .conftest import make_pdf, upload_document
+from .conftest import ORGANIZATION_ID, SUBMITTER_ID, make_pdf, upload_document
 
 
 # ---------------------------------------------------------------------------
@@ -70,8 +70,8 @@ class TestMetadataCreation:
         meta = json.loads(
             (storage_dir / "metadata" / f"{body['document_id']}.json").read_text()
         )
-        assert meta["submitter_id"] == "integration_user"
-        assert meta["organization_id"] == "integration_org"
+        assert meta["submitter_id"] == SUBMITTER_ID
+        assert meta["organization_id"] == ORGANIZATION_ID
 
     def test_metadata_records_storage_path(self, client, sample_pdf, storage_dir):
         body = upload_document(client, sample_pdf)["body"]

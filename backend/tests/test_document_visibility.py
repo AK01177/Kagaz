@@ -6,6 +6,13 @@ import pytest
 from app.core.permissions import ROLE_PERMISSIONS, Permission
 from app.models.document import DocumentStatus
 from services.document_access import can_view_document
+from api.documents import _assert_document_visible, _assert_submitter_document_owner, _visible_documents_query
+from fastapi import HTTPException
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+from app.db.base import Base
+from app.models.document import Document
+from services.workflow import WorkflowError, _enforce_document_read_permission
 
 
 def doc(**kw):
@@ -39,6 +46,12 @@ def test_admins_and_unknown_roles_see_no_documents(role):
     assert not can_view_document(doc(assigned_reviewer_id="x"), "x", role)
 
 
+@pytest.mark.parametrize("role", ["AUDITOR", "COMPLIANCE", "ORG_ADMIN", "SYSTEM_ADMIN"])
+def test_workflow_reads_apply_document_visibility_to_all_roles(role):
+    with pytest.raises(WorkflowError):
+        _enforce_document_read_permission(doc(), "user", role)
+
+
 def test_org_admin_manages_people_and_policies_only():
     perms = ROLE_PERMISSIONS["ORG_ADMIN"]
     assert Permission.ADMIN_USERS_MANAGE in perms and Permission.POLICIES_ADMIN in perms
@@ -49,3 +62,32 @@ def test_org_admin_manages_people_and_policies_only():
 def test_only_system_admin_manages_organizations():
     owners = [role for role, perms in ROLE_PERMISSIONS.items() if Permission.ADMIN_ORGS_MANAGE in perms]
     assert owners == ["SYSTEM_ADMIN"]
+
+
+@pytest.mark.parametrize("role", ["ORG_ADMIN", "SYSTEM_ADMIN", "COMPLIANCE", "AUDITOR", "UNKNOWN"])
+def test_other_roles_cannot_list_or_open_documents(role):
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    with Session(engine) as db:
+        db.add(Document(organization_id="org", uploaded_by="sub1", filename="a.pdf",
+                        file_type="application/pdf", file_size=1, storage_path="a.pdf"))
+        db.flush()
+        actor = {"organization_id": "org", "sub": "user", "role": role}
+        assert _visible_documents_query(db, actor).count() == 0
+        with pytest.raises(HTTPException) as denied:
+            _assert_document_visible(actor, "anything", db)
+        assert denied.value.status_code == 403
+    engine.dispose()
+
+
+def test_submitter_requires_verified_ownership():
+    with pytest.raises(HTTPException) as denied:
+        _assert_submitter_document_owner({"role": "SUBMITTER", "sub": "sub1"}, None)
+    assert denied.value.status_code == 403
+
+
+@pytest.mark.parametrize("role", ["REVIEWER", "APPROVER"])
+def test_assignment_requires_database(role):
+    with pytest.raises(HTTPException) as denied:
+        _assert_document_visible({"role": role, "sub": "user"}, "doc", None)
+    assert denied.value.status_code == 503

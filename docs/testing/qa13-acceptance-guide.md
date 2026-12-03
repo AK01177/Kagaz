@@ -238,5 +238,3 @@ python -m pytest tests/integration -v
 The skipped test relates to Supabase authentication and self-issued JWT signatures. An existing Pydantic V1-style `@validator` deprecation warning was also reported.
 
 These results represent local automated test execution. They do not constitute a live Supabase demo-account creation or verification of all 10 manual sample-pack scenarios.
-
-

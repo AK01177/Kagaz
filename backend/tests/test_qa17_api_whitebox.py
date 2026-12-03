@@ -503,7 +503,15 @@ class TestExtendedApiRoutesWhiteBox:
 
     def test_documents_error_and_fallback_edge_branches(self, client_with_db, sqlite_db, tmp_path, monkeypatch):
         org = Organization(id="org-e", name="Err Org", slug="err-org")
-        sqlite_db.add(org)
+        owner = User(id="sub-e", email="sube@x.com", is_active=True)
+        reviewer = User(id="rev-e", email="reve@x.com", is_active=True)
+        sqlite_db.add_all([org, owner, reviewer])
+        sqlite_db.flush()
+        sqlite_db.add(Document(
+            id="doc_e1", organization_id="org-e", uploaded_by="sub-e", assigned_reviewer_id="rev-e",
+            filename="doc_e1.pdf", file_type="application/pdf", file_size=1,
+            storage_path=str(tmp_path / "doc_e1.pdf"), status=DocumentStatus.UPLOADED,
+        ))
         sqlite_db.commit()
 
         meta_dir = tmp_path / "metadata"

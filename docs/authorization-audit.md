@@ -1,164 +1,138 @@
-# Backend Endpoint Authorization Audit & Role-Permission Matrix
+# Backend authorization audit
 
-This document records the backend authorization architecture and per-endpoint security audit for Kagaz (`backend/`).
+This document describes the selected authorization policy, the current role-permission definitions, and the principal endpoint checks. The code remains the source of truth, and the endpoint descriptions below are an audit aid, not proof that all paths are secure.
 
-Frontend navigation hiding is treated strictly as a UX convenience and **never** as an access control boundary. Every protected FastAPI endpoint enforces:
+## Identity and organization
 
-1. **Trusted Identity (`401 Unauthorized`)**: Valid Supabase Auth access token verified by `get_current_user` in `backend/api/auth.py`, then resolved to a Kagaz profile. Caller-supplied `role`, `permissions`, or unauthorized `organization_id` headers are never trusted as authority.
-2. **Role-Permission Matrix (`403 Forbidden`)**: Reusable `require_permission(Permission.<CAP>)` and named dependencies in `backend/api/auth.py` backed by `ROLE_PERMISSIONS` in `backend/app/core/permissions.py`.
-3. **Tenant Isolation (`403 Forbidden`)**: Active organization membership resolution and fail-closed `require_organization_membership(...)` / service-level tenant checks.
-4. **Object & Workflow State Guards (`403 Forbidden` / `409 Conflict`)**:
-   - `SUBMITTER` read/download/validate operations on `/api/documents/{id}*` are restricted to documents uploaded by that submitter.
-   - `APPROVER` decisions (`/approve`, `/reject`) are permitted **only** on eligible documents in the caller's active organization (`IN_REVIEW` or `PENDING_APPROVAL`) and are blocked if already finalized or assigned to a different approver.
+- Supabase access tokens are verified in `backend/api/auth.py`; the backend resolves the active Kagaz user, organization membership, and role. Client-supplied roles or permissions do not grant authority.
+- `require_permission` enforces the role-permission matrix. Organization, document ownership, assignment, and workflow state checks are additional requirements. Frontend navigation is not an authorization boundary.
+- Authorization errors are generally returned as `{"error": {"code": "...", "message": "..."}}`; unauthenticated requests receive 401, forbidden requests typically 403, and some cross-organization workflow and assistant lookups return 404.
+- The permission helper also accepts explicit server-verified grants in the identity object; client-supplied grants must not be trusted. Such a grant is not a substitute for document visibility or tenant checks.
 
----
+## Document visibility policy
 
-## Consistent `403 Forbidden` Error Format
+| Role | Selected document visibility |
+| --- | --- |
+| SUBMITTER | Documents they uploaded. |
+| REVIEWER | Documents assigned to them and unassigned documents in the submitted review queue. |
+| APPROVER | Documents assigned to them and unassigned documents in the pending approval queue. |
+| ORG_ADMIN, SYSTEM_ADMIN, COMPLIANCE, AUDITOR | No document visibility under the selected rules. |
 
-All FastAPI authorization failures raise `HTTPException(status_code=403, detail={"code": ..., "message": ...})`, which `backend/main.py` normalizes into:
+`backend/services/document_access.py` implements this rule for document reads. Document lists and counts apply equivalent filters. Metadata and file routes deny requests when ownership or assignment cannot be verified. Document-specific workflow, review, audit, validation and assistant operations require applicable object checks in addition to the capability below. An active organization boundary applies to every role. A capability grant alone does not establish access to any particular record.
 
-```json
-{
-  "error": {
-    "code": "APPROVAL_FORBIDDEN",
-    "message": "An authorized approver role is required to approve or reject documents."
-  }
-}
-```
+## Role-permission matrix
 
-Tenant isolation and ownership denials follow the same envelope (`TENANT_ACCESS_DENIED`, `ADMIN_TENANT_FORBIDDEN`, `DOCUMENT_ACCESS_FORBIDDEN`, `MEMBERSHIP_REQUIRED`, `SYSTEM_ADMIN_REQUIRED`).
+This table is generated from `ROLE_PERMISSIONS` in `backend/app/core/permissions.py`. Yes means the role has the named endpoint capability; it does **not** bypass document visibility, tenant, assignment, state, or policy-classification checks. Compliance and auditor roles therefore have some document-related capabilities but cannot read a document under the selected visibility policy. Administrators do not have document capabilities in the current matrix.
 
----
-
-## Canonical Role-Permission Matrix (`backend/app/core/permissions.py`)
-
-Roles defined in `MembershipRole`: `SUBMITTER`, `REVIEWER`, `APPROVER`, `COMPLIANCE`, `AUDITOR`, `ORG_ADMIN`, `SYSTEM_ADMIN`.
-
-| Permission | `SUBMITTER` | `REVIEWER` | `APPROVER` | `COMPLIANCE` | `AUDITOR` | `ORG_ADMIN` | `SYSTEM_ADMIN` |
-|---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| `documents:upload` | Yes | - | - | - | - | Yes | Yes |
-| `documents:read` | Yes (own) | Yes | Yes | Yes | Yes | Yes | Yes |
-| `documents:classify` | - | Yes | - | - | - | Yes | Yes |
-| `documents:correct_classification` | - | Yes | - | - | - | Yes | Yes |
-| `documents:read_extraction` | - | Yes | Yes | Yes | Yes | Yes | Yes |
-| `documents:run_extraction` | - | Yes | - | - | - | Yes | Yes |
-| `documents:validate` | Yes (own) | Yes | - | Yes | - | Yes | Yes |
-| `documents:validate_policy` | Yes (own) | Yes | Yes | Yes | - | Yes | Yes |
+| Permission | SUBMITTER | REVIEWER | APPROVER | COMPLIANCE | AUDITOR | ORG_ADMIN | SYSTEM_ADMIN |
+| --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `documents:upload` | Yes | - | - | - | - | - | - |
+| `documents:read` | Yes | Yes | Yes | Yes | Yes | - | - |
+| `documents:classify` | - | Yes | - | - | - | - | - |
+| `documents:correct_classification` | - | Yes | - | - | - | - | - |
+| `documents:read_extraction` | - | Yes | Yes | Yes | Yes | - | - |
+| `documents:run_extraction` | - | Yes | - | - | - | - | - |
+| `documents:validate` | Yes | Yes | - | Yes | - | - | - |
+| `documents:validate_policy` | Yes | Yes | Yes | Yes | - | - | - |
 | `policies:read` | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
 | `policies:admin` | - | - | - | - | - | Yes | Yes |
-| `workflow:submit` | Yes | - | - | - | - | Yes | Yes |
-| `workflow:resubmit` | Yes | - | - | - | - | Yes | Yes |
-| `workflow:view_reviewers` | Yes | Yes | Yes | - | - | Yes | Yes |
-| `workflow:view_status` | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
-| `workflow:review_queue` | - | Yes | Yes | - | - | Yes | Yes |
-| `workflow:approval_queue` | - | - | Yes | - | - | Yes | Yes |
-| `workflow:assign_reviewer` | - | Yes | - | - | - | Yes | Yes |
-| `workflow:request_changes` | - | Yes | Yes | - | - | Yes | Yes |
-| `workflow:submit_for_approval` | - | Yes | - | - | - | Yes | Yes |
-| `workflow:review_detail` | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
-| `workflow:review_comment` | - | Yes | Yes | - | - | Yes | Yes |
-| `workflow:decide` | - | - | Yes | - | - | Yes | Yes |
-| `audit:read` | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
-| `assistant:query` | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
+| `workflow:submit` | Yes | - | - | - | - | - | - |
+| `workflow:resubmit` | Yes | - | - | - | - | - | - |
+| `workflow:view_reviewers` | Yes | Yes | Yes | - | - | - | - |
+| `workflow:view_status` | Yes | Yes | Yes | Yes | Yes | - | - |
+| `workflow:review_queue` | - | Yes | Yes | - | - | - | - |
+| `workflow:approval_queue` | - | - | Yes | - | - | - | - |
+| `workflow:assign_reviewer` | - | Yes | - | - | - | - | - |
+| `workflow:request_changes` | - | Yes | Yes | - | - | - | - |
+| `workflow:submit_for_approval` | - | Yes | - | - | - | - | - |
+| `workflow:review_detail` | Yes | Yes | Yes | Yes | Yes | - | - |
+| `workflow:review_comment` | - | Yes | Yes | - | - | - | - |
+| `workflow:decide` | - | - | Yes | - | - | - | - |
+| `audit:read` | Yes | Yes | Yes | Yes | Yes | - | - |
+| `assistant:query` | Yes | Yes | Yes | Yes | Yes | - | - |
 | `notifications:read` | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
 | `admin:org_read` | - | - | - | - | - | Yes | Yes |
 | `admin:users_read` | - | - | - | - | - | Yes | Yes |
 | `admin:users_manage` | - | - | - | - | - | Yes | Yes |
+| `admin:orgs_manage` | - | - | - | - | - | - | Yes |
 
-*(Note: Individual users can also be granted an explicit server-verified permission via signed backend/DB authorization metadata, evaluated by `identity_has_permission`, without trusting client-supplied claims.)*
+## Reviewer and approver responsibilities
 
----
+| Responsibility | Reviewer | Approver |
+| --- | --- | --- |
+| View own assigned work or eligible unassigned queue work | Yes, review queue | Yes, approval queue |
+| Assign reviewer; classify, correct or re-extract | Yes, subject to workflow and document checks | No capability |
+| Request changes and comment | Yes, subject to state and assignment | Yes, subject to state and assignment |
+| Submit for approval | Yes, subject to state and assignment | No capability |
+| Approve or reject | No capability | Yes, subject to state and assignment |
+| Manage policies or organization members | No | No |
 
-## Reviewer vs. Approver Responsibility Separation
+## Endpoint access overview
 
-| Responsibility | `REVIEWER` | `APPROVER` |
-|---|---|---|
-| Inspect review queue & review evidence | Yes | Yes |
-| Assign reviewers (`POST /assign`) | Yes | No (`403`) |
-| Classify / correct classification / re-extract | Yes | No (`403`) |
-| Request changes / add review comments | Yes | Yes |
-| Submit document for final approval (`POST /submit-for-approval`) | Yes | No (`403`) |
-| Inspect final approval queue (`GET /workflow/approval-queue`) | No (`403`) | Yes |
-| Issue final approval / rejection decision (`POST /approve`, `POST /reject`) | No (`403`) | Yes (eligible docs only) |
-| Manage organization policies or admin users (`/api/admin/*`, `policies:admin`) | No (`403`) | No (`403`) |
+The role matrix above defines capability grants; the following lists the primary dependencies and intended scope. More than one condition can apply. See the named route and service before relying on an entry; tests do not yet establish complete coverage of every path.
 
----
+| Endpoint or group | Capability / dependency | Additional checks |
+| --- | --- | --- |
+| `GET /api/health`, `GET /api/health/ready` | Public | Health responses only. |
+| `GET /api/auth/me`, `GET /api/auth/memberships` | Verified identity | Active membership and resolved organization context. |
+| `POST /api/auth/organizations`, `POST /api/auth/invites/redeem` | Verified identity | Organization creation or invite-specific checks; consult route for membership prerequisites. |
+| `GET /api/documents`, `GET /api/documents/count` | `documents:read` | Active organization and role-specific visibility; roles without visibility receive no records. |
+| `POST /api/documents` | `documents:upload` | Organization and uploader come from verified identity. |
+| `GET /api/documents/{id}`, `GET /api/documents/{id}/file` | `documents:read` | Organization and verified owner or reviewer/approver assignment/queue visibility. |
+| `POST /api/documents/{id}/classify` | `documents:classify` | Document organization and reviewer visibility. |
+| `PATCH /api/documents/{id}/classification` | `documents:correct_classification` | Document organization and reviewer visibility. |
+| `GET /api/documents/{id}/extract` | `documents:read_extraction` | Organization and document visibility. |
+| `POST /api/documents/{id}/extract` | `documents:run_extraction` | Organization and document visibility. |
+| `POST /api/documents/{id}/validate` | `documents:validate` | Organization and document visibility. |
+| `GET /api/documents/{id}/validate` | `documents:read` | Organization and document visibility. |
+| `POST /api/documents/{id}/validate-policy` | `documents:validate_policy` | Organization and document visibility; returned findings use policy visibility checks. |
+| `GET /api/policies`, `GET /api/policies/{id}` | `policies:read` | Active organization and readable policy classification. |
+| `POST /api/policies/retrieve` | `policies:read` | Organization, readable classification and applicable policy/version filters in retrieval. |
+| `POST /api/policies`, `PUT /api/policies/{id}`, `DELETE /api/policies/{id}` | `policies:admin` | Active organization; policy changes are scoped to that organization. |
+| `POST /api/policies/ingest` | `policies:admin` | Active organization and ingestion scope. |
+| `GET /api/policies/{id}/versions` | `policies:admin` | Policy belongs to the active organization. |
+| `POST /api/policies/{id}/versions/{version_id}/retry` | `policies:admin` | Policy, version and any source document must belong to the active organization; failed versions only. |
+| `GET /api/documents/workflow/review-queue` and `/count` | `workflow:review_queue` | Organization, role, status and assignment/queue filters. |
+| `GET /api/documents/workflow/approval-queue` and `/count` | `workflow:approval_queue` | Organization, pending-approval status and assignment/queue filters. |
+| `GET /api/documents/workflow/reviewers` | `workflow:view_reviewers` | Eligible active reviewer memberships within the organization. |
+| `GET /api/documents/{id}/workflow` | `workflow:view_status` | Organization and document visibility. |
+| `POST /api/documents/{id}/submit`, `/resubmit` | `workflow:submit`, `workflow:resubmit` | Organization, submitter ownership and transition checks. |
+| `POST /api/documents/{id}/assign` | `workflow:assign_reviewer` | Organization, assignment eligibility and workflow guards. |
+| `POST /api/documents/{id}/request-changes`, `/submit-for-approval` | `workflow:request_changes`, `workflow:submit_for_approval` | Organization, assignment and workflow state guards. |
+| `GET /api/documents/{id}/review` | `workflow:review_detail` | Organization and document visibility; saved policy findings are filtered. |
+| `POST /api/documents/{id}/comments`, `/approve`, `/reject` | `workflow:review_comment` or `workflow:decide` | Organization, assignment, role and state guards. |
+| `GET /api/audit/{id}` | `audit:read` | Organization and document visibility. |
+| `POST /api/documents/{id}/assistant/query` and `/assistant`; `GET .../assistant/insights` | `assistant:query` | Organization and document visibility; retrieved policies are classification-filtered. |
+| `GET /api/notifications` | `notifications:read` | Filtered by recipient and active organization. |
+| `PATCH` or `POST /api/notifications/{id}/read`; `POST /api/notifications/read-all` | `notifications:read` | Recipient and active organization. |
+| `GET /api/admin/organization` | `admin:org_read` | Active organization only. |
+| `GET /api/admin/users`, `GET /api/admin/invites` | `admin:users_read` | Active organization only. |
+| `POST /api/admin/users`, `PUT /api/admin/users/{id}` | `admin:users_manage` | Active organization and role escalation guards. |
+| `POST /api/admin/invites`, `DELETE /api/admin/invites/{id}` | `admin:users_manage` | Active organization; system-admin invites require system-admin role. |
+| `GET` or `POST /api/admin/organizations` | `admin:orgs_manage` | System-admin capability. |
 
-## Endpoint Authorization Audit (`main.app`)
+## Policy classification and assistant retrieval
 
-### Health & Authentication (`backend/api/health.py`, `backend/api/auth.py`)
+Policy search uses `PolicyScope` in `backend/services/policy_retrieval.py` for tenant, active state, classification and version filters. Public and internal policies are available to recognized members; reviewer-only policies to reviewers, approvers, compliance, auditors and admins; confidential policies to compliance, auditors and admins; restricted policies to admins. Missing and unknown roles have no readable classifications. Vector and keyword searches apply these scope filters.
 
-| Method & Path | Dependency | Permitted Roles | Tenant / Object / State Checks |
-|---|---|---|---|
-| `GET /api/health` | Public | Public | Non-sensitive health check only |
-| Supabase Auth signup/sign-in | Public, handled by Supabase | Supabase Auth users | Supabase verifies credentials and issues access tokens |
-| `GET /api/auth/me` | `get_current_user` | Any authenticated active Kagaz member | Validates Supabase token, resolves Kagaz profile, active org, role, and permissions from DB |
-| `GET /api/auth/memberships` | `get_current_user` | Any authenticated active Kagaz member | Lists caller's verified active memberships only |
+The assistant checks access to the selected document before retrieving its fields and authorized policy evidence. Questions and retrieved content are untrusted input. The assistant does not execute user-supplied SQL. Stored validation results are filtered for the viewer's policy visibility.
 
-### Document Ingestion, Metadata, Classification, Extraction & Validation (`backend/api/documents.py`, `backend/app/api/routes/policy_validation.py`)
+## Verification and outstanding work
 
-| Method & Path | Dependency / Permission | Permitted Roles | Tenant / Object / State Checks |
-|---|---|---|---|
-| `POST /api/documents` | `require_submitter` (`documents:upload`) | `SUBMITTER`, `ORG_ADMIN`, `SYSTEM_ADMIN` | Stamps `organization_id` and `uploaded_by` from verified identity |
-| `GET /api/documents/{document_id}/file` | `require_document_reader` (`documents:read`) | All active org roles | Active org match; `SUBMITTER` restricted to own `uploaded_by` |
-| `GET /api/documents/{document_id}` | `require_document_reader` (`documents:read`) | All active org roles | Active org match; `SUBMITTER` restricted to own `uploaded_by` |
-| `POST /api/documents/{document_id}/classify` | `require_classifier` (`documents:classify`) | `REVIEWER`, `ORG_ADMIN`, `SYSTEM_ADMIN` | Active org match |
-| `PATCH /api/documents/{document_id}/classification` | `require_reviewer` (`documents:correct_classification`) | `REVIEWER`, `ORG_ADMIN`, `SYSTEM_ADMIN` | Active org match; records audit event |
-| `GET /api/documents/{document_id}/extract` | `require_extraction_reader` (`documents:read_extraction`) | `REVIEWER`, `APPROVER`, `COMPLIANCE`, `AUDITOR`, `ORG_ADMIN`, `SYSTEM_ADMIN` | Active org match |
-| `POST /api/documents/{document_id}/extract` | `require_extraction_runner` (`documents:run_extraction`) | `REVIEWER`, `ORG_ADMIN`, `SYSTEM_ADMIN` | Active org match; records audit event |
-| `POST /api/documents/{document_id}/validate` | `require_validator` (`documents:validate`) | `SUBMITTER`, `REVIEWER`, `COMPLIANCE`, `ORG_ADMIN`, `SYSTEM_ADMIN` | Active org match; `SUBMITTER` restricted to own docs |
-| `GET /api/documents/{document_id}/validate` | `require_document_reader` (`documents:read`) | All active org roles | Active org match; `SUBMITTER` restricted to own docs |
-| `POST /api/documents/{document_id}/validate-policy` | `require_permission(Permission.DOCUMENTS_VALIDATE_POLICY)` | `SUBMITTER`, `REVIEWER`, `APPROVER`, `COMPLIANCE`, `ORG_ADMIN`, `SYSTEM_ADMIN` | Active org match; read-only `AUDITOR` rejected with `403` |
-| `GET /documents/{document_id}` *(unmounted legacy router in `app/api/routes/documents.py`)* | `require_permission(Permission.DOCUMENTS_READ)` | All active org roles | Active org match via verified identity |
+- A focused security and related API run passed 234 tests using isolated SQLite and a fake authentication provider; 32 additional workflow and assistant tests passed. An earlier frontend lint and production build passed.
+- A broader earlier backend run stopped after 15 failures; some tests assume earlier auditor access or allow reviewer operations without a verifiable database record. Not every failure has been investigated.
+- The configured database could not be reached from the test environment. PostgreSQL tenant isolation, database account privileges and deployment-specific row-level security remain unverified. The repository review did not find PostgreSQL row-level security policies.
+- S3 and cache test modules were not collected because their Python dependencies were unavailable. No production login, live workflow or deployment-specific storage access was verified.
+- User input must be bound through SQLAlchemy expressions or parameters; dynamic identifiers need an allowlist. The keyword-search injection regression test is one test, not proof against every injection path.
+- Existing finalized documents cannot be reclassified or re-extracted through the processing endpoints. This status check is not yet atomic with an approval in another transaction: concurrent approval and processing still need transaction-level coordination and PostgreSQL tests.
+- New invite codes contain 128 random bits and redemption attempts are rate-limited. Previously issued codes retain their previous strength; expiration and usage limits can still be optional and codes are stored in plaintext. Review existing invites before deployment.
+- Processing and invite attempts use shared Redis rate-limit buckets when Redis is available, with per-process fallback otherwise. The fallback is not a distributed quota; concurrency limits, comprehensive cost controls and production rate-limit behavior still need verification.
+- Token cache entries are capped by the token expiry, but a cached token may continue to be accepted until the cache expires following revocation. Cache revocation and deployment requirements should be reviewed.
+- Legacy validation only selects policies readable by the actor and filters saved results. The assistant's regression tests verify isolation of restricted evidence, but do not prove model-generated claims are correct or prevent every prompt-injection attempt.
 
-### Policy Knowledge Management & Vector Retrieval (`backend/api/policies.py`, `backend/app/api/routes/policies.py`)
+## Previously recorded audit findings
 
-| Method & Path | Dependency / Permission | Permitted Roles | Tenant / Object / State Checks |
-|---|---|---|---|
-| `GET /api/policies` | `require_policy_reader` (`policies:read`) | All active org roles | Filtered by caller's active `organization_id` |
-| `GET /api/policies/{policy_id}` | `require_policy_reader` (`policies:read`) | All active org roles | Policy must belong to caller's active `organization_id` |
-| `POST /api/policies/retrieve` | `require_policy_reader` (`policies:read`) | All active org roles | Org-scoped vector search + confidentiality classification gate |
-| `POST /api/policies` | `require_policy_admin` (`policies:admin`) | `ORG_ADMIN`, `SYSTEM_ADMIN` | Created inside caller's active `organization_id` |
-| `PUT /api/policies/{policy_id}` | `require_policy_admin` (`policies:admin`) | `ORG_ADMIN`, `SYSTEM_ADMIN` | Policy must belong to caller's active `organization_id` |
-| `DELETE /api/policies/{policy_id}` | `require_policy_admin` (`policies:admin`) | `ORG_ADMIN`, `SYSTEM_ADMIN` | Policy must belong to caller's active `organization_id` |
-| `GET /api/policies/{policy_id}/versions` *(both routers)* | `require_policy_admin` (`policies:admin`) | `ORG_ADMIN`, `SYSTEM_ADMIN` | Policy must belong to caller's active `organization_id` |
-| `POST /api/policies/ingest` | `require_policy_admin` (`policies:admin`) | `ORG_ADMIN`, `SYSTEM_ADMIN` | Active org check in upload & Celery/ingestion pipeline |
-| `POST /api/policies/{policy_id}/versions/{version_id}/retry` | `require_policy_admin` (`policies:admin`) | `ORG_ADMIN`, `SYSTEM_ADMIN` | Policy + source document must belong to caller's active org |
-
-### Document Workflow, Review, Approval & Audit (`backend/app/api/routes/workflow.py`)
-
-| Method & Path | Dependency / Permission | Permitted Roles | Tenant / Object / State Checks |
-|---|---|---|---|
-| `GET /api/documents/workflow/review-queue` | `workflow:review_queue` | `REVIEWER`, `APPROVER`, `ORG_ADMIN`, `SYSTEM_ADMIN` | Org-scoped queue |
-| `GET /api/documents/workflow/approval-queue` | `workflow:approval_queue` | `APPROVER`, `ORG_ADMIN`, `SYSTEM_ADMIN` | Org-scoped `IN_REVIEW` / `PENDING_APPROVAL` docs; respects `assigned_approver_id` |
-| `GET /api/documents/workflow/reviewers` | `workflow:view_reviewers` | `SUBMITTER`, `REVIEWER`, `APPROVER`, `ORG_ADMIN`, `SYSTEM_ADMIN` | Lists active `REVIEWER` members of caller's org only |
-| `GET /api/documents/{document_id}/workflow` | `workflow:view_status` | All active org roles | Org-scoped; `SUBMITTER` restricted to own documents |
-| `POST /api/documents/{document_id}/submit` | `workflow:submit` | `SUBMITTER`, `ORG_ADMIN`, `SYSTEM_ADMIN` | Org-scoped; non-admin `SUBMITTER` only on own docs; valid state transition |
-| `POST /api/documents/{document_id}/assign` | `workflow:assign_reviewer` | `REVIEWER`, `ORG_ADMIN`, `SYSTEM_ADMIN` | Org-scoped; assignee must be active `REVIEWER` in same org |
-| `POST /api/documents/{document_id}/request-changes` | `workflow:request_changes` | `REVIEWER`, `APPROVER`, `ORG_ADMIN`, `SYSTEM_ADMIN` | Org-scoped; role/state check + assignee guard + mandatory comment |
-| `POST /api/documents/{document_id}/resubmit` | `workflow:resubmit` | `SUBMITTER`, `ORG_ADMIN`, `SYSTEM_ADMIN` | Org-scoped; `CHANGES_REQUESTED` only; non-admin `SUBMITTER` only on own docs |
-| `POST /api/documents/{document_id}/submit-for-approval` | `workflow:submit_for_approval` | `REVIEWER`, `ORG_ADMIN`, `SYSTEM_ADMIN` | Org-scoped; `IN_REVIEW` docs; assigned approver must be active `APPROVER` in org |
-| `GET /api/documents/{document_id}/review` | `workflow:review_detail` | All active org roles | Org-scoped; `SUBMITTER` restricted to own documents |
-| `POST /api/documents/{document_id}/comments` | `workflow:review_comment` | `REVIEWER`, `APPROVER`, `ORG_ADMIN`, `SYSTEM_ADMIN` | Org-scoped; assigned reviewer/approver or admin |
-| `POST /api/documents/{document_id}/approve` | `workflow:decide` | `APPROVER`, `ORG_ADMIN`, `SYSTEM_ADMIN` | Org-scoped; eligible (`IN_REVIEW` / `PENDING_APPROVAL`) docs; non-duplicate; assignee guard |
-| `POST /api/documents/{document_id}/reject` | `workflow:decide` | `APPROVER`, `ORG_ADMIN`, `SYSTEM_ADMIN` | Org-scoped; eligible (`IN_REVIEW` / `PENDING_APPROVAL`) docs; non-duplicate; assignee guard |
-| `GET /api/audit/{document_id}` | `require_audit_reader` (`audit:read`) | All active org roles | Org-scoped; chronological read-only audit history; `SUBMITTER` restricted to own docs |
-
-### Assistant, Notifications & Organization Admin (`assistant.py`, `notifications.py`, `admin.py`)
-
-| Method & Path | Dependency / Permission | Permitted Roles | Tenant / Object / State Checks |
-|---|---|---|---|
-| `POST /api/documents/{document_id}/assistant/query` (+ `/assistant` alias) | `assistant:query` | All active org roles | Org-scoped document/policy grounding; `SUBMITTER` restricted to own docs |
-| `GET /api/notifications` | `notifications:read` | All active org roles | Filtered to caller's `sub` and active `organization_id` |
-| `PATCH /api/notifications/{notification_id}/read` (+ `POST`) | `notifications:read` | All active org roles | Recipient `sub` and active `organization_id` must match |
-| `POST /api/notifications/read-all` | `notifications:read` | All active org roles | Scoped to caller's `sub` and active `organization_id` |
-| `GET /api/admin/organization` | `admin:org_read` | `ORG_ADMIN`, `SYSTEM_ADMIN` | Rejects cross-org `?organization_id=` with `403 ADMIN_TENANT_FORBIDDEN` |
-| `GET /api/admin/users` | `admin:users_read` | `ORG_ADMIN`, `SYSTEM_ADMIN` | Rejects cross-org `?organization_id=` with `403 ADMIN_TENANT_FORBIDDEN` |
-| `PUT /api/admin/users/{user_id}` | `admin:users_manage` | `ORG_ADMIN`, `SYSTEM_ADMIN` | Rejects cross-org `organization_id` (`403`) or foreign user (`404`); blocks non-`SYSTEM_ADMIN` from granting `SYSTEM_ADMIN` (`403 SYSTEM_ADMIN_REQUIRED`) |
-
----
-
-## Gaps Identified & Closed During Audit
+The following findings were recorded in the earlier audit. They are retained as project history and have not all been independently re-audited in the latest test run.
 
 1. **`POST /api/documents/{document_id}/classify` lacked a role dependency**: Previously accepted `get_active_organization_id`, allowing any authenticated role (`SUBMITTER`, `AUDITOR`, `APPROVER`) to trigger reclassification. Tightened to `require_classifier` (`Permission.DOCUMENTS_CLASSIFY`).
 2. **Coarse `require_workflow_actor` on all workflow/assistant/notification routes**: Previously relied solely on deep service checks after entering route handlers. Replaced with per-route `require_permission(Permission.<CAP>)` dependencies so unauthorized calls fail immediately at FastAPI dependency resolution with consistent `403` payloads.

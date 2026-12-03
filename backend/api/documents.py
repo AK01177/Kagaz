@@ -39,6 +39,8 @@ from services.structured_extraction import (
 )
 from services.upload import UploadError, save_upload
 from services.document_metadata import load_metadata, save_metadata
+from services.policy_visibility import can_read_legacy_validation
+from services.rate_limit import limit_processing
 from storage.document_storage import DocumentNotFoundError, DocumentStorage
 from storage.s3_document_storage import S3DocumentStorage, get_document_storage
 from sqlalchemy.orm import Session
@@ -151,6 +153,9 @@ def _visible_documents_query(db: Session, user: dict):
             Document.assigned_approver_id == actor_id,
             (Document.assigned_approver_id.is_(None)) & (Document.status == DocumentStatus.PENDING_APPROVAL),
         ))
+    else:
+        # A generic read capability does not grant visibility to any document.
+        query = query.filter(False)
 
     return query
 
@@ -165,6 +170,7 @@ async def upload_document(
     db: Annotated[Session | None, Depends(get_db)] = None,
 ):
     try:
+        limit_processing(user)
         if file is None:
             raise UploadError(400, "INVALID_FILE", "A file is required.")
         return await run_in_threadpool(save_upload, file, get_document_storage(), user, db=db)
@@ -226,7 +232,7 @@ def _assert_submitter_document_owner(
     if str(user.get("role") or "").strip().upper() != "SUBMITTER":
         return
     actor_id = str(user.get("sub") or "").strip()
-    if isinstance(owner_id, str) and owner_id.strip() and owner_id.strip() != actor_id:
+    if not actor_id or not isinstance(owner_id, str) or owner_id.strip() != actor_id:
         raise HTTPException(
             status_code=403,
             detail={
@@ -237,15 +243,19 @@ def _assert_submitter_document_owner(
 
 
 def _assert_document_visible(user: dict, document_id: str, db: Optional[Session]) -> None:
-    """Ensure reviewers and approvers can open only documents in their permitted queue."""
+    """Enforce document visibility, failing closed if assignment cannot be checked."""
     role = str(user.get("role") or "").strip().upper()
-    if role not in ("REVIEWER", "APPROVER") or db is None:
+    if role == "SUBMITTER":
         return
+    if role not in ("REVIEWER", "APPROVER"):
+        raise HTTPException(status_code=403, detail={"code": "DOCUMENT_ACCESS_FORBIDDEN", "message": "You cannot access this document."})
+    if db is None:
+        raise HTTPException(status_code=503, detail={"code": "DATABASE_UNAVAILABLE", "message": "Document access cannot be verified."})
     from app.models.document import Document
     from services.document_access import can_view_document
 
     doc = db.query(Document).filter(Document.id == document_id).first()
-    if doc is not None and not can_view_document(doc, str(user.get("sub") or ""), role):
+    if doc is None or not can_view_document(doc, str(user.get("sub") or ""), role):
         raise HTTPException(
             status_code=403,
             detail={
@@ -262,18 +272,45 @@ def _authorize_document_metadata(
     db: Optional[Session],
     user: dict,
 ) -> str:
-    """Verify document ownership from metadata JSON or backing DB record, failing closed."""
-    meta_org = metadata.get("organization_id")
-    resolved_org = (
-        meta_org.strip()
-        if isinstance(meta_org, str) and meta_org.strip()
-        else _lookup_document_org(document_id, storage, db)
-    )
-    verified_org = _assert_document_org_access(resolved_org, user)
-    owner = metadata.get("submitter_id") or _lookup_document_owner(document_id, storage, db)
-    _assert_submitter_document_owner(user, owner)
-    _assert_document_visible(user, document_id, db)
+    """Authorize against the database, not an orphaned or stale metadata copy."""
+    return _authorize_document_record(document_id, db, user)
+
+
+def _authorize_document_record(document_id: str, db: Optional[Session], user: dict) -> str:
+    """Apply the canonical organization and document visibility rules."""
+    if db is None:
+        raise HTTPException(status_code=503, detail={"code": "DATABASE_UNAVAILABLE", "message": "Document access cannot be verified."})
+    from app.models.document import Document
+    from services.document_access import can_view_document
+
+    doc = db.query(Document).filter(Document.id == document_id).first()
+    if doc is None:
+        raise HTTPException(status_code=404, detail="Document not found")
+    verified_org = _assert_document_org_access(doc.organization_id, user)
+    if not can_view_document(doc, str(user.get("sub") or ""), str(user.get("role") or "")):
+        raise HTTPException(status_code=403, detail={"code": "DOCUMENT_ACCESS_FORBIDDEN", "message": "You cannot access this document."})
     return verified_org
+
+
+def _visible_metadata(metadata: dict, db: Optional[Session], user: dict) -> dict:
+    """Do not expose saved legacy validation from an inaccessible policy."""
+    result = dict(metadata)
+    validation = result.get("validation")
+    if validation and not can_read_legacy_validation(db, validation, str(user.get("organization_id") or ""), str(user.get("role") or "")):
+        result.pop("validation", None)
+    return result
+
+
+def _assert_processing_allowed(document_id: str, db: Optional[Session], organization_id: str) -> None:
+    """Reject reprocessing a finalized document using its authoritative database status."""
+    if db is None:
+        raise HTTPException(status_code=503, detail={"code": "DATABASE_UNAVAILABLE", "message": "Document status cannot be verified."})
+    from app.models.document import Document, DocumentStatus
+    doc = db.query(Document).filter(Document.id == document_id, Document.organization_id == organization_id).first()
+    if doc is None:
+        raise HTTPException(status_code=404, detail="Document not found")
+    if doc.status in (DocumentStatus.APPROVED, DocumentStatus.REJECTED):
+        raise HTTPException(status_code=409, detail={"code": "DOCUMENT_FINALIZED", "message": "A finalized document cannot be reprocessed."})
 
 
 def _lookup_document_org(document_id: str, storage: DocumentStorage, db: Optional[Session]) -> Optional[str]:
@@ -301,6 +338,8 @@ async def get_document_file(
     user: Annotated[dict, Depends(require_document_reader)],
     db: Annotated[Session | None, Depends(get_db)] = None,
 ):
+    _authorize_document_record(document_id, db, user)
+
     storage = get_document_storage()
     s3_file = None
     try:
@@ -312,10 +351,6 @@ async def get_document_file(
             file_path = storage.resolve(document_id)
     except DocumentNotFoundError:
         raise HTTPException(status_code=404, detail="Document file not found")
-
-    _assert_document_org_access(_lookup_document_org(document_id, storage, db), user)
-    _assert_submitter_document_owner(user, _lookup_document_owner(document_id, storage, db))
-    _assert_document_visible(user, document_id, db)
 
     media_types = {
         ".pdf": "application/pdf",
@@ -351,7 +386,7 @@ async def get_document(
     metadata = _read_metadata(document_id, storage, db)
     if metadata is not None:
         _authorize_document_metadata(document_id, metadata, storage, db, user)
-        return metadata
+        return _visible_metadata(metadata, db, user)
 
     # DB fallback if metadata JSON file is absent
     if db is not None:
@@ -412,6 +447,9 @@ async def correct_classification(
         raise HTTPException(status_code=404, detail="Document not found")
 
     _authorize_document_metadata(document_id, metadata, storage, db, user)
+
+    _assert_processing_allowed(document_id, db, user["organization_id"])
+    limit_processing(user)
 
     valid_categories = [c.value for c in DocumentCategory]
     normalized_category = payload.category.strip().lower()
@@ -524,7 +562,7 @@ async def correct_classification(
     except Exception:
         raise HTTPException(status_code=500, detail="Could not update document metadata")
 
-    return metadata
+    return _visible_metadata(metadata, db, user)
 
 
 # ---------------------------------------------------------------------------
@@ -546,8 +584,7 @@ async def get_extraction_results(
     if not metadata and doc_org is None:
         raise HTTPException(status_code=404, detail="Document not found")
 
-    _assert_document_org_access(metadata.get("organization_id") or doc_org, user)
-    _assert_document_visible(user, document_id, db)
+    _authorize_document_record(document_id, db, user)
 
     fields: dict = metadata.get("extracted_fields", {})
     confidence: dict = metadata.get("extracted_confidence", {})
@@ -601,6 +638,9 @@ async def run_extraction(
         raise HTTPException(status_code=404, detail="Document not found")
 
     _authorize_document_metadata(document_id, metadata, storage, db, user)
+
+    _assert_processing_allowed(document_id, db, user["organization_id"])
+    limit_processing(user)
 
     try:
         text = await run_in_threadpool(extract_text, document_id, storage)
@@ -744,6 +784,9 @@ async def reclassify_document(
 
     _authorize_document_metadata(document_id, metadata, storage, db, user)
 
+    _assert_processing_allowed(document_id, db, user["organization_id"])
+    limit_processing(user)
+
     try:
         text = extract_text(document_id, storage)
         result = classify_document(text)
@@ -837,7 +880,7 @@ async def reclassify_document(
     except Exception:
         raise HTTPException(status_code=500, detail="Could not update metadata")
 
-    return metadata
+    return _visible_metadata(metadata, db, user)
 # ---------------------------------------------------------------------------
 # POST /api/documents/{document_id}/validate — BE-09: validate document against policy
 # ---------------------------------------------------------------------------
@@ -855,6 +898,7 @@ async def validate_document_endpoint(
         raise HTTPException(status_code=404, detail="Document not found")
 
     user_org = _authorize_document_metadata(document_id, metadata, storage, db, user)
+    limit_processing(user)
 
     category = metadata.get("category", "financial")
     fields = metadata.get("extracted_fields") or {}
@@ -869,6 +913,7 @@ async def validate_document_endpoint(
         db=db,
         user_id=user.get("sub"),
         storage=storage,
+        role=str(user.get("role") or ""),
     )
     return result
 
@@ -891,9 +936,9 @@ async def get_document_validation_endpoint(
             raw_record = get_validation_result(db, document_id=document_id)
             if raw_record is not None:
                 _assert_document_org_access(raw_record.organization_id, user)
-                owner = _lookup_document_owner(document_id, get_document_storage(), db)
-                _assert_submitter_document_owner(user, owner)
-                _assert_document_visible(user, document_id, db)
+                _authorize_document_record(document_id, db, user)
+                if not can_read_legacy_validation(db, raw_record, user_org, str(user.get("role") or "")):
+                    raise HTTPException(status_code=403, detail={"code": "POLICY_ACCESS_FORBIDDEN", "message": "Validation result is not available to you."})
                 return raw_record
         except HTTPException:
             raise
@@ -914,4 +959,6 @@ async def get_document_validation_endpoint(
     if "validation" not in metadata:
         raise HTTPException(status_code=404, detail="Document has not been validated yet")
 
+    if not can_read_legacy_validation(db, metadata["validation"], user_org, str(user.get("role") or "")):
+        raise HTTPException(status_code=403, detail={"code": "POLICY_ACCESS_FORBIDDEN", "message": "Validation result is not available to you."})
     return metadata["validation"]

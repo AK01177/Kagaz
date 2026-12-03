@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import base64
 import secrets
 from typing import Annotated, Optional
 
@@ -50,7 +51,8 @@ def _invite_response(invite: OrganizationInvite) -> AdminInviteResponse:
 
 
 def _new_invite_code() -> str:
-    return f"KGZ-{secrets.token_hex(2).upper()}-{secrets.token_hex(2).upper()}"
+    # Base32 preserves 128 bits of randomness within the existing 32-char column.
+    return "KGZ-" + base64.b32encode(secrets.token_bytes(16)).decode("ascii").rstrip("=")
 
 
 def _require_db(db: Optional[Session]) -> Session:

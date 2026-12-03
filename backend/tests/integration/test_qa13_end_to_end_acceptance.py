@@ -332,9 +332,14 @@ def test_qa13_full_upload_policy_validation_and_approval_acceptance(
         "APPROVE",
     ]
 
-    audit_response = qa12_client.get(
+    auditor_response = qa12_client.get(
         f"/api/audit/{doc_id}",
         headers=auditor_headers,
+    )
+    assert auditor_response.status_code == 403
+    audit_response = qa12_client.get(
+        f"/api/audit/{doc_id}",
+        headers=submitter_headers,
     )
     assert audit_response.status_code == 200
     audit_types = [item["event_type"] for item in audit_response.json()["events"]]

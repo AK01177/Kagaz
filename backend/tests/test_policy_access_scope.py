@@ -80,6 +80,20 @@ def test_other_organizations_policies_are_never_returned(db):
     assert search(db) == []
 
 
+@pytest.mark.parametrize("role", ["", "UNKNOWN", "not-a-member"])
+def test_missing_or_unknown_role_cannot_search_even_internal_policies(db, role):
+    add_policy(db, classification=PolicyClassification.INTERNAL)
+    add_policy(db, name="Public Leave", classification=PolicyClassification.PUBLIC)
+    assert search(db, role=role) == []
+
+
+def test_sql_injection_in_keyword_does_not_bypass_tenant_filter(db):
+    add_policy(db, org="org-b", name="Secret Leave", text="sqltestmarker")
+    assert search(db, keywords=("sqltestmarker' OR 1=1 --",)) == []
+    assert search(db, keywords=("sqltestmarker",)) == []
+    assert search(db, keywords=("sqltestmarker",), org="org-b") == ["Secret Leave"]
+
+
 @pytest.mark.parametrize(
     ("classification", "allowed_roles"),
     [
