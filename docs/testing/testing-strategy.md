@@ -67,7 +67,7 @@ Use test files, temporary storage, test database resources, or mocked external s
 
 **Purpose:** Check whether Kagaz satisfies the requirements described in its user stories.
 
-Acceptance tests should be derived from `docs/user-stories.md` and the relevant functional requirements.
+Acceptance tests should be derived from `docs/requirements/user-stories.md` and the relevant functional requirements.
 
 For each selected user story:
 
@@ -147,7 +147,7 @@ Where practical, integration tests should use temporary resources and mock exter
 
 ## 7. Acceptance Testing Against User Stories
 
-Acceptance tests should be traceable to the requirements in `docs/user-stories.md` and the relevant functional requirements.
+Acceptance tests should be traceable to the requirements in `docs/requirements/user-stories.md` and the relevant functional requirements.
 
 The following table gives an initial mapping. It should be updated with the exact user-story IDs and acceptance criteria found in the repository.
 

@@ -1,53 +1,80 @@
 # Kagaz
 
-Kagaz is an AI-assisted document workflow automation platform that helps organizations ingest, classify, extract, validate, and approve documents with an auditable trail. It is designed for **Academic**, **HR**, **Finance**, and general organizational workflows.
+Kagaz is a multi-organization document workflow platform. It helps teams upload documents, extract useful information, check that information against organizational policies, and route work for review and approval. AI assists with classification, extraction, and policy analysis; authorization rules and workflow decisions remain enforced by the backend.
 
-## Workflow Overview
+## How it works
 
-```text
-Upload → Text Extraction / OCR → AI Classification → Structured Field Extraction → Policy Validation (RAG) → Review & Approval → Audit Trail
+```mermaid
+flowchart LR
+    U[Submitter uploads a file] --> T[Read PDF text or run OCR]
+    T --> C[Classify document]
+    C --> E[Extract typed fields]
+    E --> V[Check applicable policies]
+    V --> R{Workflow decision}
+    R -->|Needs attention| RV[Reviewer checks and comments]
+    RV -->|Ready| AP[Approver decides]
+    RV -->|Changes needed| U
+    R -->|No review required yet| RV
+    AP --> AT[Audit history and notifications]
+    RV --> AT
 ```
 
-## Key Features
+The exact path depends on document state and user permissions. Low-confidence or inconclusive results can be sent to a person. Policy checks return evidence and may require human review; they do not replace workflow approval.
 
-- **Document Ingestion & OCR**: Upload PDF, PNG, JPG, and JPEG files (up to 10 MiB). Extracts text from digital PDFs via `pypdf` and runs local OCR (`rapidocr_onnxruntime` + `pdf2image`) on scanned PDFs and images.
-- **AI Classification & Field Extraction**: Classifies documents (e.g., invoices, contracts, HR forms, academic records) and extracts structured fields using OpenRouter (`OPENROUTER_API_KEY`).
-- **Policy Knowledge Base (RAG) & Validation**: Ingest organization policies (PDF, DOCX, TXT, or inline text), split into clauses, embed with Google Gemini (`GEMINI_API_KEY`), and store in PostgreSQL with `pgvector`. Validates extracted document fields against applicable policy clauses with verified quotes, and provides a cited document Q&A assistant.
-- **Review, Approval & Audit Trail**: Role-based review and approval queues, workflow state transitions, in-app notifications, and full document audit history.
-- **Multi-Organization & Auth**: Supabase Auth (email/password) paired with backend-enforced organization memberships, workspace roles, and system/org administration.
-- **Flexible Storage & Caching**: Supports local disk or private AWS S3 buckets for documents and policies, plus optional Redis caching for validated Supabase tokens and user/organization context.
+## System overview
 
-## Tech Stack
+```mermaid
+flowchart TB
+    Browser[Next.js web app] -->|REST API| API[FastAPI backend]
+    Browser -->|Sign-in| Auth[Supabase Auth]
+    API -->|Verify access token| Auth
+    API -->|Profiles, memberships, workflow, policies| DB[(PostgreSQL + pgvector)]
+    API -->|Document files| Files[Local file storage]
+    API -->|Policy source files, when configured| S3[AWS S3]
+    API -->|Classification and extraction| OR[OpenRouter]
+    API -->|Policy embeddings and assistant| Gemini[Google Gemini]
+    API -. optional identity cache .-> Redis[(Redis)]
+```
 
-| Layer | Technologies |
+Kagaz stores workspace roles and organization memberships in its database. Supabase Auth manages credentials and access tokens. The backend checks permissions and organization/document access for protected operations; frontend route visibility is not a security boundary. Redis is optional. Document uploads use the configured local storage directory; policy source files can use S3 when configured.
+
+## Main capabilities
+
+- Upload PDF and image documents, read embedded PDF text, and OCR scanned PDFs and images.
+- Classify documents and extract structured fields with OpenRouter when configured.
+- Ingest organization policies, index clauses with Gemini embeddings and pgvector, validate extracted fields, and ask evidence-grounded questions.
+- Route documents through submit, review, changes, and approval states with comments, notifications, and audit history.
+- Manage organizations, memberships, roles, and policy access with backend-enforced authorization.
+
+## Technology
+
+| Area | Current implementation |
 |---|---|
-| **Frontend** | Next.js 16, React 19, TypeScript, Tailwind CSS 4, Supabase JS |
-| **Backend** | Python 3.11+, FastAPI, SQLAlchemy, Alembic, Pydantic, Uvicorn |
-| **Database & Vector Store** | PostgreSQL with `pgvector` |
-| **Cache** | Redis (optional, for token & membership caching) |
-| **Auth** | Supabase Auth |
-| **OCR & Parsing** | `pypdf`, `python-docx`, `rapidocr_onnxruntime`, `pdf2image` (Poppler) |
-| **AI & Embeddings** | OpenRouter (classification & extraction), Google Gemini (RAG embeddings & assistant) |
-| **Storage** | Local filesystem or AWS S3 (`boto3`) |
-| **Deployment** | Vercel (Frontend), Render (Backend + Redis via `render.yaml`), Supabase, Docker Compose |
+| Web app | Next.js, React, TypeScript, Tailwind CSS |
+| API | Python 3.11+, FastAPI, SQLAlchemy, Alembic |
+| Database | PostgreSQL; pgvector for policy embeddings |
+| Identity | Supabase Auth; Kagaz database memberships and roles |
+| Document AI | OpenRouter for classification and structured extraction |
+| Policy AI | Gemini for embeddings, policy validation, and assistant answers |
+| OCR | `pypdf`, `python-docx`, RapidOCR ONNX Runtime, `pdf2image` and Poppler for scanned PDFs |
+| Optional services | Redis for identity/context caching; AWS S3 for policy source files |
 
-## Getting Started
+## Get started
 
-### Prerequisites
+### Requirements
 
-- **Python 3.11+**
-- **Node.js 20+** (or 24+) and **npm**
-- **PostgreSQL** with the `vector` (`pgvector`) extension enabled
-- **Supabase** project with Email/Password auth enabled
-- *(Optional)* **Docker & Docker Compose** for containerized local setup
-- *(Optional)* **Poppler** (for rendering scanned PDFs during OCR)
+- Python 3.11 or newer
+- Node.js 20 or newer and npm
+- PostgreSQL with the `vector` extension, or Docker Compose
+- A Supabase project with email/password authentication enabled
+- Optional: Poppler for scanned PDF OCR, OpenRouter and Gemini API keys for AI features
 
-### Option 1: Docker Compose (Recommended for full local stack)
+### Docker Compose
 
-Docker Compose starts PostgreSQL (`pgvector/pgvector:pg16`), Redis (`redis:7-alpine`), the FastAPI backend, and the Next.js frontend. Supabase Auth remains hosted.
+Docker starts PostgreSQL with pgvector, Redis, the API, and the web app. Supabase Auth remains hosted.
 
-1. Configure `backend/.env` from `backend/.env.example` with your `SUPABASE_URL`, `SUPABASE_ANON_KEY`, and optional AI keys (`OPENROUTER_API_KEY`, `GEMINI_API_KEY`).
-2. Set the frontend build-time Supabase variables and start the stack:
+1. Copy `backend/.env.example` to `backend/.env` and set the Supabase URL and anon/publishable key. Add AI keys to enable those features.
+2. Set the frontend build-time Supabase values, then run:
 
 ```powershell
 $env:NEXT_PUBLIC_SUPABASE_URL="https://your-project.supabase.co"
@@ -55,14 +82,11 @@ $env:NEXT_PUBLIC_SUPABASE_ANON_KEY="your-supabase-anon-key"
 docker compose up --build
 ```
 
-- **Frontend**: `http://localhost:3001`
-- **Backend API**: `http://localhost:8001`
+Open the app at `http://localhost:3002`; the API is at `http://localhost:8001`.
 
-### Option 2: Run Manually
+### Run services directly
 
-#### 1. Backend
-
-From the repository root (PowerShell):
+Set up the backend from the repository root:
 
 ```powershell
 python -m venv .venv
@@ -70,14 +94,7 @@ python -m venv .venv
 Copy-Item backend\.env.example backend\.env
 ```
 
-Edit `backend/.env` and set at minimum:
-- `DATABASE_URL` (PostgreSQL connection string; ensure `CREATE EXTENSION IF NOT EXISTS vector;` is enabled)
-- `SUPABASE_URL` and `SUPABASE_ANON_KEY`
-- `OPENROUTER_API_KEY` *(optional; required for classification & field extraction)*
-- `GEMINI_API_KEY` *(optional; required for policy RAG & assistant)*
-- `ENABLE_API_DOCS=true` *(optional; enables `/docs` and `/redoc` locally)*
-
-Run migrations and start the API server:
+Set `DATABASE_URL`, `SUPABASE_URL`, and `SUPABASE_ANON_KEY` in `backend/.env`. Enable the vector extension in the database, then apply migrations and start the API:
 
 ```powershell
 Set-Location backend
@@ -85,13 +102,7 @@ Set-Location backend
 ..\.venv\Scripts\python.exe -m uvicorn main:app --reload --port 8001
 ```
 
-- **Health Check**: `http://127.0.0.1:8001/api/health`
-- **Readiness Check**: `http://127.0.0.1:8001/api/health/ready`
-- **Interactive API Docs** (when `ENABLE_API_DOCS=true`): `http://127.0.0.1:8001/docs`
-
-#### 2. Frontend
-
-In a second terminal from the repository root:
+In a second terminal, set up and start the frontend:
 
 ```powershell
 Set-Location frontend
@@ -99,78 +110,38 @@ npm ci
 Copy-Item .env.example .env.local
 ```
 
-Edit `frontend/.env.local` with your `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, and `NEXT_PUBLIC_API_URL` (e.g., `http://127.0.0.1:8001`), then start the dev server:
+Set `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, and `NEXT_PUBLIC_API_URL` in `frontend/.env.local`, then run `npm run dev -- --port 3001`. The app is at `http://localhost:3001`.
 
-```powershell
-npm run dev -- --port 3001
-```
+### Configuration notes
 
-- **Frontend**: `http://localhost:3001`
+- `OPENROUTER_API_KEY` enables classification and field extraction.
+- `GEMINI_API_KEY` enables policy embeddings, validation, and assistant responses.
+- `ENABLE_API_DOCS=true` enables FastAPI's `/docs` and `/redoc` locally.
+- Never put Supabase service-role or secret keys in `NEXT_PUBLIC_` variables.
 
-## Deployment
-
-Kagaz is deployed using the following production architecture:
-
-- **Frontend (Vercel)**: Next.js app deployed from `frontend/` with `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, and `NEXT_PUBLIC_API_URL` configured in Vercel Project Settings.
-- **Backend & Cache (Render)**: FastAPI API (`kagaz-api`) and Redis (`kagaz-redis`) provisioned via [render.yaml](render.yaml). Database migrations (`alembic upgrade head`) run automatically on startup.
-- **Auth & Database (Supabase)**: Supabase Auth for email/password authentication and Supabase PostgreSQL with the `vector` (`pgvector`) extension enabled.
-- **File Storage (AWS S3)**: Private S3 buckets (`S3_DOCUMENT_BUCKET`, `S3_POLICY_BUCKET`) for uploaded documents and policy source files.
-
-### Health & Readiness Endpoints
-
-- `GET /api/health` — Liveness check (used by Render/Docker).
-- `GET /api/health/ready` — Readiness check verifying PostgreSQL, Redis, S3, and Supabase connectivity (returns `503` if any dependency is unavailable).
-
-For full setup and production rules, see [docs/deployment.md](docs/deployment.md).
-
-## Testing & Verification
-
-### Backend
-
-```powershell
-Set-Location backend
-..\.venv\Scripts\python.exe -m compileall -q .
-..\.venv\Scripts\python.exe -m alembic upgrade head --sql
-..\.venv\Scripts\python.exe -m pytest tests -v
-```
-
-### Frontend
-
-```powershell
-Set-Location frontend
-npm run lint
-npx tsc --noEmit
-npm run build
-```
-
-## Repository Structure
+## Architecture and implementation map
 
 ```text
-backend/        FastAPI application, API routes, services, Alembic migrations, and pytest suite
-frontend/       Next.js application, pages, components, and auth/API client
-docs/           Architecture, API design, RAG, deployment, requirements, and testing docs
-sample/         Sample documents and policy files for development and testing
-scripts/        Evaluation and smoke-test scripts
-database/       Database documentation
-docker-compose.yml  Local multi-container setup (Postgres + pgvector, Redis, Backend, Frontend)
-render.yaml     Render Blueprint for deploying the backend API and Redis
+backend/
+  api/             Health, authentication, and document upload endpoints
+  app/api/routes/  Policy, workflow, review, admin, assistant, and notification endpoints
+  services/        OCR, AI, policy retrieval, authorization, audit, and storage logic
+  app/models/      Database models
+  migrations/      Alembic schema history
+  tests/           API, service, workflow, and security tests
+frontend/
+  app/             Next.js routes, workspace screens, and shared UI
+docs/              Project documentation, design, requirements, and test evidence
+sample/            Example documents and policies for development/manual evaluation
+scripts/           Evaluation and operational scripts
 ```
+
+For endpoint behavior, start with the [API design](docs/guides/api-design.md). For policy indexing and evidence checks, see the [RAG guide](docs/guides/rag.md). The docs index describes the rest of the repository material and identifies files that may need content updates.
+
+## Deployment and operations
+
+The repository includes a Render blueprint (`render.yaml`) and a Docker Compose setup for local development. Health endpoints are `GET /api/health` and `GET /api/health/ready`.
 
 ## Documentation
 
-- [Architecture](docs/architecture.md)
-- [API Design](docs/api-design.md)
-- [Policy Knowledge Base & RAG](docs/rag.md)
-- [Deployment Guide](docs/deployment.md)
-- [Technology Stack](docs/tech_stack.md)
-- [Testing Strategy](docs/testing-strategy.md)
-- [Functional Requirements](docs/Functional_Requirement.md)
-- [Non-Functional Requirements](docs/Non_Functional_Requirements.md)
-- [User Stories](docs/user-stories.md)
-- [Backend Setup](backend/README.md)
-- [Frontend Setup](frontend/README.md)
-- [Contributing Guidelines](CONTRIBUTING.md)
-
-## Contributing
-
-Please follow the branch naming, commit conventions, and PR rules in [CONTRIBUTING.md](CONTRIBUTING.md).
+See [docs/README.md](docs/README.md) for the documentation map. Contribution workflow is in [CONTRIBUTING.md](CONTRIBUTING.md).

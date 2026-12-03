@@ -6,7 +6,7 @@ The model's wording varies slightly between runs. The **statuses, the cited clau
 
 ## 0. Test files
 
-All under [`sample/rag_test/`](../sample/rag_test/) (regenerate or edit freely; they are plain files).
+All under [`sample/rag_test/`](../../sample/rag_test/) (regenerate or edit freely; they are plain files).
 
 **Policies** — each exists as PDF, DOCX and TXT with identical content, so you can test all three formats.
 
