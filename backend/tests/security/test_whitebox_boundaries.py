@@ -6,11 +6,14 @@ from unittest.mock import Mock
 import pytest
 from fastapi import HTTPException, UploadFile
 from fastapi.security import HTTPAuthorizationCredentials
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.sql.dml import Update
 
 from api import auth, documents
 from app.api.routes import policies
 from app.models.invite import OrganizationInvite
 from app.models.membership import MembershipRole
+from app.models.membership import Membership
 from app.models.policy import PolicyClassification, PolicyVersion, PolicyVersionStatus
 
 
@@ -114,6 +117,66 @@ def test_invite_cannot_reactivate_or_take_over_existing_account(db_session, secu
         auth.redeem_organization_invite(auth.RedeemInviteRequest(code="JOIN123"), credentials, db_session)
     assert error.value.status_code == expected
     assert error.value.detail["code"] == code
+
+
+@pytest.mark.parametrize("failure, status, code", [
+    ("claimed", 400, "INVALID_INVITE"),
+    ("conflict", 409, "MEMBERSHIP_ALREADY_EXISTS"),
+])
+def test_invite_claim_race_rolls_back_membership(db_session, security_world, monkeypatch, failure, status, code):
+    world = security_world
+    user = world.submitter_b
+    user.provider_subject = "provider-user"
+    invite = OrganizationInvite(organization_id=world.org_alpha.id, code="RACE123", created_by=world.admin_a.id,
+                                role=MembershipRole.SUBMITTER, max_uses=1)
+    db_session.add(invite)
+    db_session.commit()
+    monkeypatch.setattr(auth, "_supabase_user_from_token", lambda token: {
+        "id": "provider-user", "email": user.email, "email_confirmed_at": "yes",
+    })
+    monkeypatch.setattr(auth, "check_limit", lambda *args: None)
+    execute = db_session.execute
+
+    def claim_fails(statement, *args, **kwargs):
+        if isinstance(statement, Update):
+            if failure == "claimed":
+                return SimpleNamespace(rowcount=0)
+            raise IntegrityError("update invite", {}, Exception("conflict"))
+        return execute(statement, *args, **kwargs)
+
+    monkeypatch.setattr(db_session, "execute", claim_fails)
+    credentials = HTTPAuthorizationCredentials(scheme="Bearer", credentials="test-token")
+    with pytest.raises(HTTPException) as error:
+        auth.redeem_organization_invite(auth.RedeemInviteRequest(code="RACE123"), credentials, db_session)
+
+    assert error.value.status_code == status
+    assert error.value.detail["code"] == code
+    assert db_session.query(Membership).filter_by(user_id=user.id, organization_id=world.org_alpha.id).first() is None
+    assert db_session.get(OrganizationInvite, invite.id).uses_count == 0
+
+
+def test_organization_creation_requires_auth_database(monkeypatch):
+    monkeypatch.setattr(auth, "_supabase_user_from_token", lambda token: {"email_confirmed_at": "yes"})
+    credentials = HTTPAuthorizationCredentials(scheme="Bearer", credentials="test-token")
+    with pytest.raises(HTTPException) as error:
+        auth.create_my_organization(auth.CreateOrganizationRequest(name="New workspace"), credentials, None)
+    assert error.value.status_code == 503
+    assert error.value.detail["code"] == "AUTH_DATABASE_UNAVAILABLE"
+
+
+def test_inactive_user_cannot_create_organization(db_session, security_world, monkeypatch):
+    user = security_world.orphan_user
+    user.is_active = False
+    user.provider_subject = "provider-user"
+    db_session.commit()
+    monkeypatch.setattr(auth, "_supabase_user_from_token", lambda token: {
+        "id": "provider-user", "email": user.email, "email_confirmed_at": "yes",
+    })
+    credentials = HTTPAuthorizationCredentials(scheme="Bearer", credentials="test-token")
+    with pytest.raises(HTTPException) as error:
+        auth.create_my_organization(auth.CreateOrganizationRequest(name="New workspace"), credentials, db_session)
+    assert error.value.status_code == 403
+    assert error.value.detail["code"] == "ACCOUNT_INACTIVE"
 
 
 @pytest.mark.parametrize("name,version", [("  ", "v1"), ("Policy", "  ")])
@@ -240,6 +303,66 @@ def test_metadata_fallback_reads_only_authorized_database_document(client, secur
     assert response.status_code == 200
     assert response.json()["extracted_fields"]["invoice_number"] == "INV-ALPHA-1"
     response = client.get(f"/api/documents/{world.doc_a1.id}", headers=world.headers_for(world.submitter_a2))
+    assert response.status_code == 403
+
+
+def test_metadata_owner_is_normalized(monkeypatch):
+    monkeypatch.setattr(documents, "load_metadata", lambda *args: {"submitter_id": " owner-id "})
+    assert documents._lookup_document_owner("document", None, None) == "owner-id"
+
+
+def test_missing_s3_stream_returns_not_found_after_authorization(client, security_world, monkeypatch):
+    class MissingS3:
+        def open_stream(self, document_id):
+            return None
+
+    monkeypatch.setattr(documents, "S3DocumentStorage", MissingS3)
+    monkeypatch.setattr(documents, "get_document_storage", MissingS3)
+    response = client.get(f"/api/documents/{security_world.doc_a1.id}/file",
+                          headers=security_world.headers_for(security_world.submitter_a1))
+    assert response.status_code == 404
+
+
+def test_extraction_read_uses_metadata_if_summary_unavailable(client, security_world, monkeypatch):
+    monkeypatch.setattr(documents, "load_metadata", lambda *args: {
+        "category": "financial", "extracted_fields": {"invoice_number": "INV-TEST"},
+    })
+    monkeypatch.setattr("app.crud.extraction.get_document_extractions_summary",
+                        Mock(side_effect=RuntimeError("database unavailable")))
+    response = client.get(f"/api/documents/{security_world.doc_a1.id}/extract",
+                          headers=security_world.headers_for(security_world.reviewer_a))
+    assert response.status_code == 200
+    assert response.json()["fields"] == {"invoice_number": "INV-TEST"}
+
+
+def test_extraction_audit_failure_does_not_hide_processing_error(client, security_world, monkeypatch):
+    monkeypatch.setattr(documents, "extract_text", lambda *args: "invoice text")
+    monkeypatch.setattr(documents, "extract_structured_fields", Mock(side_effect=ValueError("invalid extraction")))
+    monkeypatch.setattr("services.audit.record_audit_event", Mock(side_effect=RuntimeError("audit unavailable")))
+    response = client.post(f"/api/documents/{security_world.doc_a1.id}/extract",
+                           headers=security_world.headers_for(security_world.reviewer_a))
+    assert response.status_code == 422
+    assert "Structured extraction failed" in response.text
+
+
+def test_reclassification_reports_failed_metadata_write(client, security_world, monkeypatch):
+    monkeypatch.setattr(documents, "extract_text", lambda *args: "invoice text")
+    monkeypatch.setattr(documents, "classify_document", lambda *args: SimpleNamespace(
+        category=SimpleNamespace(value="financial"), confidence=0.9,
+    ))
+    monkeypatch.setattr(documents, "extract_structured_fields", Mock(side_effect=ValueError("extraction unavailable")))
+    monkeypatch.setattr(documents, "save_metadata", Mock(side_effect=OSError("disk full")))
+    response = client.post(f"/api/documents/{security_world.doc_a1.id}/classify",
+                           headers=security_world.headers_for(security_world.reviewer_a))
+    assert response.status_code == 500
+    assert "Could not update metadata" in response.text
+
+
+def test_validation_lookup_failure_does_not_expose_foreign_document(client, security_world, monkeypatch):
+    monkeypatch.setattr(documents, "get_validation_result", Mock(side_effect=RuntimeError("database unavailable")))
+    monkeypatch.setattr(documents, "load_metadata", lambda *args: None)
+    world = security_world
+    response = client.get(f"/api/documents/{world.doc_b.id}/validate", headers=world.headers_for(world.submitter_a1))
     assert response.status_code == 403
 
 
