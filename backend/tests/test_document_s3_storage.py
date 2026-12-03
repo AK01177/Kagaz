@@ -44,6 +44,16 @@ def test_factory_picks_s3_only_when_bucket_is_set(s3_bucket, monkeypatch):
     assert isinstance(get_document_storage(), DocumentStorage)
 
 
+def test_factory_refuses_local_fallback_in_production(monkeypatch):
+    monkeypatch.delenv("S3_DOCUMENT_BUCKET", raising=False)
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    with pytest.raises(RuntimeError, match="S3_DOCUMENT_BUCKET"):
+        get_document_storage()
+    monkeypatch.setenv("S3_DOCUMENT_BUCKET", "   ")
+    with pytest.raises(RuntimeError):
+        get_document_storage()
+
+
 def test_local_storage_store_and_delete(tmp_path):
     storage = DocumentStorage(str(tmp_path / "docs"))
     source = tmp_path / "a.png"

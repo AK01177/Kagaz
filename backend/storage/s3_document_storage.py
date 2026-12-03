@@ -21,6 +21,17 @@ class S3DocumentStorage(S3PolicyStorage):
 
 
 def get_document_storage() -> "S3DocumentStorage | DocumentStorage":
-    """S3 when S3_DOCUMENT_BUCKET is set; otherwise the local DOCUMENT_STORAGE_DIR folder."""
+    """S3 when S3_DOCUMENT_BUCKET is set; otherwise the local DOCUMENT_STORAGE_DIR folder.
+
+    In production (ENVIRONMENT=production) a missing bucket is a configuration error,
+    because local disk is ephemeral and would silently lose uploaded documents.
+    """
     bucket = os.environ.get("S3_DOCUMENT_BUCKET", "").strip()
-    return S3DocumentStorage(bucket) if bucket else DocumentStorage()
+    if bucket:
+        return S3DocumentStorage(bucket)
+    if os.environ.get("ENVIRONMENT", "development").strip().lower() == "production":
+        raise RuntimeError(
+            "S3_DOCUMENT_BUCKET must be set when ENVIRONMENT=production; "
+            "refusing to fall back to local disk storage."
+        )
+    return DocumentStorage()
