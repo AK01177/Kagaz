@@ -8,6 +8,8 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
+from app.models.document import DocumentStatus
+from app.models.membership import Membership, MembershipRole
 from tests.security.conftest import SecurityWorld, create_security_token
 
 
@@ -33,6 +35,36 @@ def test_authorized_users_can_download_permitted_files(
     adm_resp = client.get(f"/api/documents/{security_world.doc_a1.id}/file", headers=adm_headers)
     assert adm_resp.status_code == 403
     assert b"%PDF" not in adm_resp.content
+
+
+def test_new_reviewer_can_download_documents_already_in_the_shared_review_queue(
+    client: TestClient, security_world: SecurityWorld
+) -> None:
+    """A reviewer invited after routing can inspect, but not take ownership of, queued work."""
+    new_reviewer = security_world._add_user(
+        "usr_rev_a_new", "new_reviewer@alpha.test", "New Alpha Reviewer"
+    )
+    security_world.db.add(
+        Membership(
+            id="mem_rev_a_new",
+            user_id=new_reviewer.id,
+            organization_id=security_world.org_alpha.id,
+            role=MembershipRole.REVIEWER,
+            is_active=True,
+        )
+    )
+    security_world.doc_a1.status = DocumentStatus.IN_REVIEW
+    security_world.doc_a1.assigned_reviewer_id = security_world.reviewer_a.id
+    security_world.db.commit()
+
+    response = client.get(
+        f"/api/documents/{security_world.doc_a1.id}/file",
+        headers=security_world.headers_for(new_reviewer),
+    )
+
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "application/pdf"
+    assert b"%PDF" in response.content
 
 
 def test_cross_tenant_file_downloads_are_denied(
