@@ -11,7 +11,7 @@
 
 ## 1. Overview & Test Execution Guidelines
 
-This document defines the manual and browser-automated GUI and accessibility test suite for **QA-14**. Every test case is mapped directly to its corresponding Kagaz User Story in `docs/user-stories.md` and was executed against the live deployed Vercel application in Google Chrome across both desktop (`1920×1080`) and mobile (`390×844`) viewports.
+This document defines the manual and browser-automated GUI and accessibility test suite for **QA-14**. Every test case is mapped directly to its corresponding Kagaz User Story in `docs/requirements/user-stories.md` and was executed against the live deployed Vercel application in Google Chrome across both desktop (`1920×1080`) and mobile (`390×844`) viewports.
 
 ### Test Case Status Legend
 - **PASS:** Observed behavior matches the expected result with no blocking functional or accessibility defects.
@@ -173,7 +173,7 @@ This document defines the manual and browser-automated GUI and accessibility tes
 ---
 
 ## 13. Sign-Off Checklist
-- [x] Test cases linked to Kagaz User Stories (`docs/user-stories.md`)
+- [x] Test cases linked to Kagaz User Stories (`docs/requirements/user-stories.md`)
 - [x] Executed across Desktop (`1920×1080`) and Mobile (`390×844`) viewports
 - [x] Executed across Submitter, Reviewer, Approver, Org Admin, and System Admin roles
 - [x] Accessibility checks executed (keyboard navigation, labels, focus, contrast, status messages)

@@ -194,7 +194,7 @@ Both endpoints require `Authorization: Bearer <supabase_access_token>`. `/me` re
 Implementation note (BE-02): the current endpoint accepts unencrypted PDF files
 up to 10 MiB and persists files plus JSON metadata locally. DOCX/image support and
 database integration remain pending. Supabase validates the caller's identity;
-Kagaz membership records determine whether the user may upload. See `backend/README.md` for setup.
+Kagaz membership records determine whether the user may upload. See the [repository README](../../README.md) for setup.
 
 The multipart request body is capped during receipt at 10 MiB plus 64 KiB of
 multipart overhead, with HTTP 413 for oversized requests. The file itself is
