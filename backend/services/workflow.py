@@ -934,8 +934,6 @@ def _enforce_document_read_permission(
     actor_id: str,
     actor_role: str,
 ) -> None:
-    if actor_role in {"AUDITOR", "COMPLIANCE"}:
-        return
     if not can_view_document(document, actor_id, actor_role):
         raise WorkflowError(403, "WORKFLOW_FORBIDDEN", "You do not have access to this document.")
 

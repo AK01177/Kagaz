@@ -141,6 +141,9 @@ def _visible_documents_query(db: Session, user: dict):
             Document.assigned_approver_id == actor_id,
             (Document.assigned_approver_id.is_(None)) & (Document.status == DocumentStatus.PENDING_APPROVAL),
         ))
+    else:
+        # A generic read capability does not grant visibility to any document.
+        query = query.filter(False)
 
     return query
 
@@ -216,7 +219,7 @@ def _assert_submitter_document_owner(
     if str(user.get("role") or "").strip().upper() != "SUBMITTER":
         return
     actor_id = str(user.get("sub") or "").strip()
-    if isinstance(owner_id, str) and owner_id.strip() and owner_id.strip() != actor_id:
+    if not actor_id or not isinstance(owner_id, str) or owner_id.strip() != actor_id:
         raise HTTPException(
             status_code=403,
             detail={
@@ -227,15 +230,19 @@ def _assert_submitter_document_owner(
 
 
 def _assert_document_visible(user: dict, document_id: str, db: Optional[Session]) -> None:
-    """Reviewers and approvers may only open documents assigned to them or waiting in their queue."""
+    """Enforce document visibility, failing closed if assignment cannot be checked."""
     role = str(user.get("role") or "").strip().upper()
-    if role not in ("REVIEWER", "APPROVER") or db is None:
+    if role == "SUBMITTER":
         return
+    if role not in ("REVIEWER", "APPROVER"):
+        raise HTTPException(status_code=403, detail={"code": "DOCUMENT_ACCESS_FORBIDDEN", "message": "You cannot access this document."})
+    if db is None:
+        raise HTTPException(status_code=503, detail={"code": "DATABASE_UNAVAILABLE", "message": "Document access cannot be verified."})
     from app.models.document import Document
     from services.document_access import can_view_document
 
     doc = db.query(Document).filter(Document.id == document_id).first()
-    if doc is not None and not can_view_document(doc, str(user.get("sub") or ""), role):
+    if doc is None or not can_view_document(doc, str(user.get("sub") or ""), role):
         raise HTTPException(
             status_code=403,
             detail={

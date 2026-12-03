@@ -6,6 +6,7 @@ from sqlalchemy import case, func, literal, or_
 from sqlalchemy.orm import Session
 
 from app.models.document import Document
+from app.models.membership import MembershipRole
 from app.models.policy import (
     Policy,
     PolicyClassification,
@@ -59,6 +60,10 @@ class RetrievalResult:
 def readable_classifications(role: str) -> list[PolicyClassification]:
     """Policy classifications the given role may read."""
     normalized_role = (role or "").strip().upper()
+    # PUBLIC and INTERNAL are available to authenticated members, not to an
+    # unknown or missing role passed by a caller or internal service.
+    if normalized_role not in {member.value for member in MembershipRole}:
+        return []
     return [
         classification
         for classification, roles in CLASSIFICATION_ROLES.items()

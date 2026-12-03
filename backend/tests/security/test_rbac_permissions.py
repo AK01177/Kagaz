@@ -284,14 +284,14 @@ def test_approver_cannot_perform_reviewer_mutations_and_decides_eligible_docs(
 def test_auditor_is_strictly_read_only(
     client: TestClient, security_world: SecurityWorld
 ) -> None:
-    """Auditors have read-only visibility into policies, audit logs, and documents; mutations rejected."""
+    """Auditors can read permitted policies but not document-specific data or mutate records."""
     headers = security_world.headers_for(security_world.auditor_a)
 
     # Allowed reads
     assert client.get("/api/policies", headers=headers).status_code == 200
     assert client.get(f"/api/policies/{security_world.policy_a.id}", headers=headers).status_code == 200
-    assert client.get(f"/api/audit/{security_world.doc_a1.id}", headers=headers).status_code == 200
-    assert client.get(f"/api/documents/{security_world.doc_a1.id}/extract", headers=headers).status_code == 200
+    _assert_forbidden(client.get(f"/api/audit/{security_world.doc_a1.id}", headers=headers))
+    _assert_forbidden(client.get(f"/api/documents/{security_world.doc_a1.id}/extract", headers=headers))
 
     # Forbidden mutations
     _assert_forbidden(
