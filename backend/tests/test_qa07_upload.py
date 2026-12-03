@@ -69,6 +69,7 @@ def client(monkeypatch, tmp_path):
 
 @pytest.fixture
 def classifier(monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter-key")
     spy = Mock(return_value=ClassificationResult(
         category=DocumentCategory.FINANCIAL, confidence=0.95,
     ))
@@ -228,6 +229,7 @@ def test_missing_ocr_dependency_does_not_crash(
 def test_empty_ocr_output_never_becomes_successful_classification(
     client, monkeypatch, tmp_path, fake_ocr, name, mime, ocr_output,
 ):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter-key")
     fake_ocr[0].ocr.return_value = ocr_output
     # Use the real classifier's empty-input guard. No provider call is needed.
     monkeypatch.setattr(upload, "classify_document", classify_document)
@@ -432,6 +434,7 @@ def test_upload_passes_real_extracted_text_to_classifier(
         received.append(text)
         return ClassificationResult(category=DocumentCategory.FINANCIAL, confidence=0.95)
 
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter-key")
     monkeypatch.setattr(upload, "classify_document", local_classifier)
     storage = DocumentStorage(tmp_path)
     file = UploadFile(

@@ -228,6 +228,7 @@ class TestDB03SaveUploadIntegration:
 
     def test_save_upload_persists_to_db(self, db_session, sample_pdf, monkeypatch):
         from services.classification import ClassificationResult, DocumentCategory
+        monkeypatch.setenv("OPENROUTER_API_KEY", "test-openrouter-key")
         monkeypatch.setattr(
             "services.upload.classify_document",
             lambda text: ClassificationResult(category=DocumentCategory.FINANCIAL, confidence=0.95),
